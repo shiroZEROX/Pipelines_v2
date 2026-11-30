@@ -4,26 +4,28 @@ FROM ubuntu:24.04
 # Argumento al sistema operativo para que el GUI no cause problemas
 ARG DEBIAN_FRONTEND=noninteractive
 
+# Reintentos y timeout más largos para conexiones lentas o inestables
+ENV PIP_DEFAULT_TIMEOUT=100 \
+    PIP_RETRIES=10 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_BREAK_SYSTEM_PACKAGES=1 \
+    PYTHONUNBUFFERED=1
+
 # Se instala Python
 RUN apt-get update && \
-    apt-get install -y python3 python3-pip && \
+    apt-get install -y --no-install-recommends python3 python3-pip && \
     rm -rf /var/lib/apt/lists/*
 
-# Se instalan gRPC y las bibliotecas para los modelos
-RUN pip3 install --break-system-packages --no-cache-dir \
-    grpcio grpcio-tools \
-    numpy==1.26.4 \
-    pandas==2.2.3 \
-    scikit-learn==1.7.2 \
-    matplotlib==3.9.4
+# Se instala gRPC
+RUN pip3 install grpcio grpcio-tools
+
+# Se instalan las bibliotecas para los modelos (capas separadas)
+RUN pip3 install numpy==1.26.4 pandas==2.2.3
+RUN pip3 install scikit-learn==1.7.2 matplotlib==3.9.4
 
 # Se instala PyTorch en su versión para CPU
-RUN pip3 install --break-system-packages --no-cache-dir \
-    torch==2.9.1+cpu \
+RUN pip3 install torch==2.9.1+cpu \
     --index-url https://download.pytorch.org/whl/cpu
-
-# Para que los print se vean de inmediato en docker logs
-ENV PYTHONUNBUFFERED=1
 
 WORKDIR /workspace
 
