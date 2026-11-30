@@ -3,6 +3,7 @@ import json
 import logging
 import time
 
+from datetime import datetime, timezone
 from pathlib import Path
 
 import entrenamiento_pb2 as pb2
@@ -10,6 +11,7 @@ import entrenamiento_pb2 as pb2
 from modelos.regresion_lineal import entrenar_regresion
 from modelos.mlp import entrenar_mlp
 from modelos.cnn import entrenar_cnn
+from trabajadores import historial
 
 
 # =========================================================
@@ -74,6 +76,36 @@ def reportar_progreso(
     return respuesta.aceptado
 
 
+def ahora_iso():
+
+    return datetime.now(timezone.utc).isoformat()
+
+
+def resultado_guardado(job_id, resumen):
+    """
+    Respuesta para un trabajo que ya estaba terminado.
+    """
+
+    ruta_modelo = (
+        historial.directorio_trabajo(job_id)
+        / resumen["archivos"]["modelo"]
+    )
+
+    if not ruta_modelo.exists():
+
+        raise FileNotFoundError(
+            f"Existe resumen.json pero falta el modelo: {ruta_modelo}"
+        )
+
+    return {
+        "exitoso": True,
+        "metricas": resumen["metricas_finales"],
+        "ruta_modelo": str(ruta_modelo),
+        "mensaje_error": "",
+        "tiempo_entrenamiento": resumen["tiempo_total_s"]
+    }
+
+
 # =========================================================
 # EJECUTAR ENTRENAMIENTO
 # =========================================================
@@ -81,6 +113,7 @@ def reportar_progreso(
 def ejecutar_trabajo(asignacion, stub, node_id):
 
     inicio = time.time()
+    inicio_iso = ahora_iso()
 
     job_id = asignacion.job_id
     tipo_modelo = asignacion.tipo_modelo
@@ -99,7 +132,33 @@ def ejecutar_trabajo(asignacion, stub, node_id):
             f"Tipo de modelo no soportado: {tipo_modelo}"
         )
 
+    # Metadatos comunes a resumen.json y fallo.json
+    metadatos = {
+        "job_id": job_id,
+        "modelo": nombre_modelo,
+        "configuracion_json": asignacion.configuracion_json,
+        "version_datos": asignacion.version_datos,
+        "semilla": asignacion.semilla,
+        "worker_id": node_id,
+        "inicio": inicio_iso
+    }
+
     try:
+
+        # -------------------------------------------------
+        # NO REENTRENAR UN TRABAJO YA TERMINADO
+        # -------------------------------------------------
+
+        resumen_previo = historial.cargar_resumen(job_id)
+
+        if resumen_previo is not None:
+
+            logging.info(
+                "Trabajo %s ya terminado: se devuelve lo guardado.",
+                job_id
+            )
+
+            return resultado_guardado(job_id, resumen_previo)
 
         # -------------------------------------------------
         # LEER CONFIGURACIÓN
@@ -153,13 +212,28 @@ def ejecutar_trabajo(asignacion, stub, node_id):
         # SELECCIONAR Y EJECUTAR MODELO
         # -------------------------------------------------
 
+        def callback_historial(filas):
+
+            try:
+
+                historial.guardar_historial(job_id, filas)
+
+            except OSError as error:
+
+                logging.warning(
+                    "No se pudo guardar el historial parcial de %s: %s",
+                    job_id,
+                    error
+                )
+
         if tipo_modelo == 1:
 
             resultado = entrenar_regresion(
                 configuracion=configuracion,
                 version_datos=version_datos,
                 semilla=semilla,
-                callback_progreso=callback_progreso
+                callback_progreso=callback_progreso,
+                callback_historial=callback_historial
             )
 
         elif tipo_modelo == 2:
@@ -168,7 +242,8 @@ def ejecutar_trabajo(asignacion, stub, node_id):
                 configuracion=configuracion,
                 version_datos=version_datos,
                 semilla=semilla,
-                callback_progreso=callback_progreso
+                callback_progreso=callback_progreso,
+                callback_historial=callback_historial
             )
 
         elif tipo_modelo == 3:
@@ -177,7 +252,8 @@ def ejecutar_trabajo(asignacion, stub, node_id):
                 configuracion=configuracion,
                 version_datos=version_datos,
                 semilla=semilla,
-                callback_progreso=callback_progreso
+                callback_progreso=callback_progreso,
+                callback_historial=callback_historial
             )
 
         else:
@@ -223,6 +299,47 @@ def ejecutar_trabajo(asignacion, stub, node_id):
                 f"No se encontró el modelo guardado: {ruta_modelo}"
             )
 
+        # -------------------------------------------------
+        # GUARDAR RESULTADOS EN runs/<job_id>/
+        # -------------------------------------------------
+
+        filas = resultado["historial"]
+
+        historial.guardar_historial(job_id, filas)
+
+        ruta_modelo = historial.guardar_modelo(job_id, ruta_modelo)
+
+        historial.guardar_curvas(
+            job_id,
+            filas,
+            f"{nombre_modelo} · {job_id[:12]}"
+        )
+
+        directorio = historial.directorio_trabajo(job_id)
+
+        metricas["ruta_resultados"] = historial.ruta_relativa(directorio)
+
+        tiempo_entrenamiento = time.time() - inicio
+
+        historial.guardar_resumen(job_id, {
+            **metadatos,
+            "hiperparametros": resultado["hiperparametros"],
+            "fin": ahora_iso(),
+            "tiempo_total_s": tiempo_entrenamiento,
+            "estado": "TERMINADO",
+            "reanudado_desde_epoca": resultado["reanudado_desde"],
+            "epocas_registradas": len(filas),
+            "historial_completo": (
+                len(filas) == resultado["epocas_totales"]
+            ),
+            "metricas_finales": metricas,
+            "archivos": {
+                "historial": "historial.csv" if filas else None,
+                "curvas": "curvas.png",
+                "modelo": ruta_modelo.name
+            }
+        })
+
         logging.info(
             "Trabajo %s completado en %.2f segundos.",
             job_id,
@@ -245,6 +362,23 @@ def ejecutar_trabajo(asignacion, stub, node_id):
             "Error durante la ejecución del trabajo %s.",
             job_id
         )
+
+        try:
+
+            historial.guardar_fallo(job_id, {
+                **metadatos,
+                "fin": ahora_iso(),
+                "tiempo_total_s": tiempo_entrenamiento,
+                "estado": "FALLIDO",
+                "mensaje_error": str(error)
+            })
+
+        except Exception:
+
+            logging.exception(
+                "No se pudo registrar el fallo del trabajo %s.",
+                job_id
+            )
 
         return {
             "exitoso": False,
