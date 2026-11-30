@@ -48,3 +48,9 @@ resultados/modelos/
 
 # Checkpoints de entrenamiento
 resultados/checkpoints/
+
+# Historial de cada entrenamiento
+runs/
+
+# Tablas y figuras generadas por resultados/ver_resultados.py
+resultados/comparativa/
