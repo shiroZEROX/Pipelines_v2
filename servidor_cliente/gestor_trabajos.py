@@ -1,0 +1,300 @@
+import hashlib
+import json
+import queue
+import threading
+import uuid
+from copy import deepcopy
+
+
+class GestorTrabajos:
+
+    def __init__(self):
+        self.cola = queue.Queue()
+        self.trabajos = {}
+        self.lotes = {}
+        self.lock = threading.RLock()
+
+    # -------------------------------------------------
+    # CREAR UN TRABAJO
+    # -------------------------------------------------
+
+    def crear_trabajo(
+        self,
+        tipo_modelo,
+        configuracion,
+        version_datos,
+        semilla,
+        lote_id=""
+    ):
+
+        contenido = {
+            "tipo_modelo": tipo_modelo,
+            "configuracion": configuracion,
+            "version_datos": version_datos,
+            "semilla": semilla
+        }
+
+        contenido_json = json.dumps(
+            contenido,
+            sort_keys=True,
+            ensure_ascii=False
+        )
+
+        job_id = hashlib.sha256(
+            contenido_json.encode("utf-8")
+        ).hexdigest()
+
+        with self.lock:
+
+            # Evitar ejecutar dos veces el mismo trabajo.
+            if job_id in self.trabajos:
+                return job_id, True
+
+            trabajo = {
+                "job_id": job_id,
+                "tipo_modelo": tipo_modelo,
+                "configuracion": deepcopy(configuracion),
+                "version_datos": version_datos,
+                "semilla": semilla,
+                "lote_id": lote_id,
+                "estado": "PENDIENTE",
+                "nodo_asignado": "",
+                "token_asignacion": "",
+                "version_asignacion": 0,
+                "metricas": {},
+                "ruta_modelo": "",
+                "mensaje_error": "",
+                "progreso": 0.0,
+                "epoca_actual": 0,
+                "total_epocas": 0
+            }
+
+            self.trabajos[job_id] = trabajo
+
+            self.cola.put(job_id)
+
+            return job_id, False
+
+    # -------------------------------------------------
+    # CREAR UN LOTE DE TRABAJOS
+    # -------------------------------------------------
+
+    def crear_lote(self, trabajos):
+
+        lote_id = str(uuid.uuid4())
+        job_ids = []
+
+        with self.lock:
+
+            self.lotes[lote_id] = {
+                "lote_id": lote_id,
+                "job_ids": []
+            }
+
+            for datos in trabajos:
+
+                job_id, ya_existia = self.crear_trabajo(
+                    tipo_modelo=datos["tipo_modelo"],
+                    configuracion=datos["configuracion"],
+                    version_datos=datos["version_datos"],
+                    semilla=datos["semilla"],
+                    lote_id=lote_id
+                )
+
+                job_ids.append(job_id)
+
+                if job_id not in self.lotes[lote_id]["job_ids"]:
+                    self.lotes[lote_id]["job_ids"].append(job_id)
+
+        return lote_id, job_ids
+
+    # -------------------------------------------------
+    # CONSULTAR UN TRABAJO
+    # -------------------------------------------------
+
+    def obtener_trabajo(self, job_id):
+
+        with self.lock:
+
+            trabajo = self.trabajos.get(job_id)
+
+            if trabajo is None:
+                return None
+
+            return deepcopy(trabajo)
+
+    # -------------------------------------------------
+    # CONSULTAR UN LOTE
+    # -------------------------------------------------
+
+    def obtener_lote(self, lote_id):
+
+        with self.lock:
+
+            lote = self.lotes.get(lote_id)
+
+            if lote is None:
+                return None
+
+            return deepcopy(lote)
+
+    # -------------------------------------------------
+    # OBTENER EL SIGUIENTE TRABAJO
+    # -------------------------------------------------
+
+    def obtener_siguiente_trabajo(self, node_id):
+
+        with self.lock:
+
+            while not self.cola.empty():
+
+                try:
+                    job_id = self.cola.get_nowait()
+                except queue.Empty:
+                    return None
+
+                trabajo = self.trabajos.get(job_id)
+
+                if trabajo is None:
+                    continue
+
+                if trabajo["estado"] not in (
+                    "PENDIENTE",
+                    "REASIGNADO"
+                ):
+                    continue
+
+                trabajo["estado"] = "EJECUTANDO"
+                trabajo["nodo_asignado"] = node_id
+                trabajo["version_asignacion"] += 1
+                trabajo["token_asignacion"] = str(uuid.uuid4())
+
+                return deepcopy(trabajo)
+
+            return None
+
+    # -------------------------------------------------
+    # ACTUALIZAR PROGRESO
+    # -------------------------------------------------
+
+    def actualizar_progreso(
+        self,
+        job_id,
+        node_id,
+        token,
+        epoca,
+        total_epocas,
+        perdida,
+        progreso
+    ):
+
+        with self.lock:
+
+            trabajo = self.trabajos.get(job_id)
+
+            if trabajo is None:
+                return False
+
+            # Verificar que el nodo conserve la asignación.
+            if trabajo["estado"] != "EJECUTANDO":
+                return False
+
+            if trabajo["nodo_asignado"] != node_id:
+                return False
+
+            if trabajo["token_asignacion"] != token:
+                return False
+
+            trabajo["epoca_actual"] = epoca
+            trabajo["total_epocas"] = total_epocas
+            trabajo["progreso"] = progreso
+
+            if perdida is not None:
+                trabajo["metricas"]["perdida_actual"] = perdida
+
+            return True
+
+    # -------------------------------------------------
+    # FINALIZAR UN TRABAJO
+    # -------------------------------------------------
+
+    def finalizar_trabajo(
+        self,
+        job_id,
+        node_id,
+        token,
+        exitoso,
+        metricas,
+        ruta_modelo,
+        mensaje_error
+    ):
+
+        with self.lock:
+
+            trabajo = self.trabajos.get(job_id)
+
+            if trabajo is None:
+                return False, "El trabajo no existe."
+
+            # Evitar resultados duplicados o de nodos reemplazados.
+            if trabajo["estado"] != "EJECUTANDO":
+                return False, "El trabajo ya no está en ejecución."
+
+            if trabajo["nodo_asignado"] != node_id:
+                return False, "El nodo ya no tiene asignado el trabajo."
+
+            if trabajo["token_asignacion"] != token:
+                return False, "El token de asignación no es válido."
+
+            if exitoso:
+
+                trabajo["estado"] = "TERMINADO"
+                trabajo["metricas"] = deepcopy(metricas)
+                trabajo["ruta_modelo"] = ruta_modelo
+                trabajo["mensaje_error"] = ""
+                trabajo["progreso"] = 1.0
+
+                return True, "Trabajo terminado correctamente."
+
+            trabajo["estado"] = "FALLIDO"
+            trabajo["mensaje_error"] = mensaje_error
+
+            return True, "El trabajo terminó con errores."
+
+    # -------------------------------------------------
+    # REASIGNAR UN TRABAJO
+    # -------------------------------------------------
+
+    def reasignar_trabajo(self, job_id, motivo):
+
+        with self.lock:
+
+            trabajo = self.trabajos.get(job_id)
+
+            if trabajo is None:
+                return False
+
+            if trabajo["estado"] != "EJECUTANDO":
+                return False
+
+            trabajo["estado"] = "REASIGNADO"
+            trabajo["nodo_asignado"] = ""
+            trabajo["token_asignacion"] = ""
+            trabajo["mensaje_error"] = motivo
+
+            self.cola.put(job_id)
+
+            return True
+
+    # -------------------------------------------------
+    # LISTAR TRABAJOS
+    # -------------------------------------------------
+
+    def listar_trabajos(self):
+
+        with self.lock:
+
+            return [
+                deepcopy(trabajo)
+                for trabajo in self.trabajos.values()
+            ]

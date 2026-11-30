@@ -1,0 +1,46 @@
+services:
+  servidor:
+    build: .
+    image: proyecto_pipelines_img
+    container_name: servidor
+    hostname: coordinador
+    command: ["python3", "-m", "servidor_cliente.servidor"]
+    ports:
+      - "50051:50051"
+    volumes:
+      - ./resultados:/workspace/resultados
+    networks:
+      - grpc-net
+
+  trabajador:
+    build: .
+    image: proyecto_pipelines_img
+    command: ["python3", "-m", "trabajadores.trabajador"]
+    environment:
+      - DIRECCION_COORDINADOR=servidor:50051
+    depends_on:
+      - servidor
+    volumes:
+      - ./datos/procesados:/workspace/datos/procesados:ro
+      - ./resultados:/workspace/resultados
+    networks:
+      - grpc-net
+
+  cliente:
+    build: .
+    image: proyecto_pipelines_img
+    command: ["python3", "-m", "servidor_cliente.cliente"]
+    environment:
+      - DIRECCION_COORDINADOR=servidor:50051
+    depends_on:
+      - servidor
+    volumes:
+      - ./resultados:/workspace/resultados
+    networks:
+      - grpc-net
+    profiles: ["cliente"]
+
+networks:
+  grpc-net:
+    name: grpc-net
+    driver: bridge

@@ -1,0 +1,164 @@
+syntax = "proto3";
+
+service ServicioEntrenamiento {
+
+    // Operaciones utilizadas por el cliente
+    rpc EnviarEntrenamiento(SolicitudEntrenamiento)
+        returns (RespuestaTrabajo);
+
+    rpc EnviarGridSearch(SolicitudGridSearch)
+        returns (RespuestaLote);
+
+    rpc ConsultarTrabajo(ConsultaTrabajo)
+        returns (EstadoTrabajo);
+
+    rpc ConsultarLote(ConsultaLote)
+        returns (ResultadoLote);
+
+    // Operaciones utilizadas por los trabajadores
+    rpc SolicitarTrabajo(SolicitudNodo)
+        returns (AsignacionTrabajo);
+
+    rpc EnviarHeartbeat(Heartbeat)
+        returns (Confirmacion);
+
+    rpc ActualizarProgreso(Progreso)
+        returns (Confirmacion);
+
+    rpc FinalizarTrabajo(ResultadoTrabajo)
+        returns (Confirmacion);
+
+    rpc ComprobarSalud(SolicitudSalud)
+        returns (EstadoSalud);
+}
+
+enum TipoModelo {
+    MODELO_NO_DEFINIDO = 0;
+    REGRESION_LINEAL = 1;
+    MLP = 2;
+    CNN = 3;
+}
+
+enum EstadoTrabajoEnum {
+    PENDIENTE = 0;
+    EJECUTANDO = 1;
+    TERMINADO = 2;
+    FALLIDO = 3;
+    REASIGNADO = 4;
+}
+
+message SolicitudEntrenamiento {
+    TipoModelo tipo_modelo = 1;
+    string configuracion_json = 2;
+    string version_datos = 3;
+    int32 semilla = 4;
+}
+
+message RespuestaTrabajo {
+    string job_id = 1;
+    string estado = 2;
+    bool ya_existia = 3;
+    string mensaje = 4;
+}
+
+message SolicitudGridSearch {
+    TipoModelo tipo_modelo = 1;
+    string espacio_busqueda_json = 2;
+    string configuracion_base_json = 3;
+    string version_datos = 4;
+    int32 semilla = 5;
+}
+
+message RespuestaLote {
+    string lote_id = 1;
+    repeated string job_ids = 2;
+    int32 total_trabajos = 3;
+    string mensaje = 4;
+}
+
+message ConsultaTrabajo {
+    string job_id = 1;
+}
+
+message EstadoTrabajo {
+    string job_id = 1;
+    EstadoTrabajoEnum estado = 2;
+    string tipo_modelo = 3;
+    string nodo_asignado = 4;
+    string configuracion_json = 5;
+    string metricas_json = 6;
+    string ruta_modelo = 7;
+    string mensaje_error = 8;
+    float progreso = 9;
+    int32 epoca_actual = 10;
+    int32 total_epocas = 11;
+}
+
+message ConsultaLote {
+    string lote_id = 1;
+}
+
+message ResultadoLote {
+    string lote_id = 1;
+    repeated EstadoTrabajo trabajos = 2;
+    string mejor_job_id = 3;
+    string mejor_configuracion_json = 4;
+    string mejores_metricas_json = 5;
+    bool completo = 6;
+}
+
+message SolicitudNodo {
+    string node_id = 1;
+}
+
+message AsignacionTrabajo {
+    bool disponible = 1;
+    string job_id = 2;
+    TipoModelo tipo_modelo = 3;
+    string configuracion_json = 4;
+    string version_datos = 5;
+    int32 semilla = 6;
+    int32 version_asignacion = 7;
+    string token_asignacion = 8;
+}
+
+message Heartbeat {
+    string node_id = 1;
+    bool preparado = 2;
+    string job_id_actual = 3;
+}
+
+message Progreso {
+    string node_id = 1;
+    string job_id = 2;
+    string token_asignacion = 3;
+    int32 epoca_actual = 4;
+    int32 total_epocas = 5;
+    float perdida = 6;
+    float progreso = 7;
+}
+
+message ResultadoTrabajo {
+    string node_id = 1;
+    string job_id = 2;
+    string token_asignacion = 3;
+    bool exitoso = 4;
+    string metricas_json = 5;
+    string ruta_modelo = 6;
+    string mensaje_error = 7;
+    double tiempo_entrenamiento = 8;
+}
+
+message Confirmacion {
+    bool aceptado = 1;
+    string mensaje = 2;
+}
+
+message SolicitudSalud {
+    string node_id = 1;
+}
+
+message EstadoSalud {
+    bool saludable = 1;
+    string mensaje = 2;
+}

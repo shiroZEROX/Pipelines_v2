@@ -1,0 +1,724 @@
+
+import os
+import json
+import hashlib
+import logging
+import tempfile
+
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import joblib
+
+from sklearn.compose import ColumnTransformer
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import Ridge, Lasso
+from sklearn.metrics import mean_squared_error, r2_score
+
+
+# =========================================================
+# RUTAS DEL PROYECTO
+# =========================================================
+
+RAIZ_PROYECTO = Path(__file__).resolve().parent.parent
+
+RUTA_DATOS = (
+    RAIZ_PROYECTO
+    / "datos"
+    / "procesados"
+    / "objetos.csv"
+)
+
+RUTA_MODELOS = (
+    RAIZ_PROYECTO
+    / "resultados"
+    / "modelos"
+)
+
+
+# =========================================================
+# CONFIGURACIÓN
+# =========================================================
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [REGRESION] %(levelname)s: %(message)s"
+)
+
+
+# Nombres de columnas esperados en objetos.csv.
+# Pueden modificarse mediante la configuración del trabajo.
+
+COLUMNAS_PREDETERMINADAS = {
+    "escena": "escena",
+    "particion": "particion",
+    "categoria": "categoria",
+    "distancia": "distancia",
+    "ancho": "ancho",
+    "largo": "largo",
+    "alto": "alto",
+    "visibilidad": "visibilidad",
+    "objetivo": "puntos_lidar"
+}
+
+
+COLUMNAS_NUMERICAS = [
+    "distancia",
+    "ancho",
+    "largo",
+    "alto",
+    "visibilidad"
+]
+
+COLUMNA_CATEGORICA = "categoria"
+
+COLUMNA_OBJETIVO = "puntos_lidar"
+
+
+# =========================================================
+# PREPARAR COLUMNAS
+# =========================================================
+
+def obtener_columnas(configuracion):
+
+    columnas = dict(COLUMNAS_PREDETERMINADAS)
+
+    personalizadas = configuracion.get(
+        "columnas",
+        {}
+    )
+
+    if not isinstance(personalizadas, dict):
+
+        raise ValueError(
+            "La configuración 'columnas' debe ser un diccionario."
+        )
+
+    columnas.update(personalizadas)
+
+    return columnas
+
+
+# =========================================================
+# CARGAR DATOS
+# =========================================================
+
+def cargar_datos(ruta_datos):
+
+    if not ruta_datos.exists():
+
+        raise FileNotFoundError(
+            f"No se encontró el archivo de datos: {ruta_datos}"
+        )
+
+    datos = pd.read_csv(ruta_datos)
+
+    if datos.empty:
+
+        raise ValueError(
+            "El archivo objetos.csv está vacío."
+        )
+
+    return datos
+
+
+# =========================================================
+# VALIDAR ESTRUCTURA DE LOS DATOS
+# =========================================================
+
+def validar_columnas(datos, columnas):
+
+    requeridas = [
+        columnas["particion"],
+        columnas["categoria"],
+        columnas["distancia"],
+        columnas["ancho"],
+        columnas["largo"],
+        columnas["alto"],
+        columnas["visibilidad"],
+        columnas["objetivo"]
+    ]
+
+    faltantes = [
+        columna
+        for columna in requeridas
+        if columna not in datos.columns
+    ]
+
+    if faltantes:
+
+        raise ValueError(
+            "Faltan columnas en objetos.csv: "
+            + ", ".join(faltantes)
+        )
+
+    particion = columnas["particion"]
+
+    valores_validos = {
+        "entrenamiento",
+        "validacion",
+        "prueba"
+    }
+
+    valores_existentes = {
+        str(valor).strip().lower()
+        for valor in datos[particion].dropna().unique()
+    }
+
+    faltan_particiones = valores_validos - valores_existentes
+
+    if faltan_particiones:
+
+        raise ValueError(
+            "Faltan particiones en objetos.csv: "
+            + ", ".join(sorted(faltan_particiones))
+        )
+
+
+# =========================================================
+# SEPARAR ENTRENAMIENTO, VALIDACIÓN Y PRUEBA
+# =========================================================
+
+def separar_datos(datos, columnas):
+
+    columna_particion = columnas["particion"]
+
+    etiquetas = (
+        datos[columna_particion]
+        .astype(str)
+        .str.strip()
+        .str.lower()
+    )
+
+    entrenamiento = datos[
+        etiquetas == "entrenamiento"
+    ].copy()
+
+    validacion = datos[
+        etiquetas == "validacion"
+    ].copy()
+
+    prueba = datos[
+        etiquetas == "prueba"
+    ].copy()
+
+    if entrenamiento.empty or validacion.empty or prueba.empty:
+
+        raise ValueError(
+            "Las tres particiones deben contener registros."
+        )
+
+    return entrenamiento, validacion, prueba
+
+
+# =========================================================
+# CONSTRUIR VARIABLES DE ENTRADA
+# =========================================================
+
+def preparar_variables(datos, columnas):
+
+    nombres_numericos = [
+        columnas["distancia"],
+        columnas["ancho"],
+        columnas["largo"],
+        columnas["alto"],
+        columnas["visibilidad"]
+    ]
+
+    nombre_categoria = columnas["categoria"]
+
+    nombre_objetivo = columnas["objetivo"]
+
+    caracteristicas = datos[
+        nombres_numericos + [nombre_categoria]
+    ].copy()
+
+    objetivo = pd.to_numeric(
+        datos[nombre_objetivo],
+        errors="coerce"
+    )
+
+    for columna in nombres_numericos:
+
+        caracteristicas[columna] = pd.to_numeric(
+            caracteristicas[columna],
+            errors="coerce"
+        )
+
+    caracteristicas[nombre_categoria] = (
+        caracteristicas[nombre_categoria]
+        .fillna("desconocida")
+        .astype(str)
+    )
+
+    # Eliminar registros sin variable objetivo válida.
+
+    mascara = objetivo.notna()
+
+    caracteristicas = caracteristicas.loc[
+        mascara
+    ].copy()
+
+    objetivo = objetivo.loc[
+        mascara
+    ].astype(float)
+
+    if caracteristicas.empty:
+
+        raise ValueError(
+            "No existen registros válidos para entrenar."
+        )
+
+    return caracteristicas, objetivo
+
+
+# =========================================================
+# CREAR PIPELINE DE PREPROCESAMIENTO Y MODELO
+# =========================================================
+
+def crear_modelo(configuracion):
+
+    algoritmo = str(
+        configuracion.get(
+            "algoritmo",
+            "ridge"
+        )
+    ).lower()
+
+    alpha = float(
+        configuracion.get(
+            "alpha",
+            1.0
+        )
+    )
+
+    normalizar = bool(
+        configuracion.get(
+            "normalizar",
+            True
+        )
+    )
+
+    if alpha <= 0:
+
+        raise ValueError(
+            "El valor de alpha debe ser mayor que cero."
+        )
+
+    if algoritmo == "ridge":
+
+        modelo = Ridge(
+            alpha=alpha
+        )
+
+    elif algoritmo == "lasso":
+
+        modelo = Lasso(
+            alpha=alpha,
+            max_iter=10000,
+            random_state=42
+        )
+
+    else:
+
+        raise ValueError(
+            "Algoritmo no soportado. Utilice Ridge o Lasso."
+        )
+
+    columnas_numericas = COLUMNAS_NUMERICAS
+
+    transformaciones_numericas = [
+        (
+            "imputador",
+            SimpleImputer(strategy="median")
+        )
+    ]
+
+    if normalizar:
+
+        transformaciones_numericas.append(
+            (
+                "escalador",
+                StandardScaler()
+            )
+        )
+
+    preprocesador_numerico = Pipeline(
+        steps=transformaciones_numericas
+    )
+
+    preprocesador_categorico = Pipeline(
+        steps=[
+            (
+                "imputador",
+                SimpleImputer(
+                    strategy="most_frequent"
+                )
+            ),
+
+            (
+                "codificador",
+                OneHotEncoder(
+                    handle_unknown="ignore"
+                )
+            )
+        ]
+    )
+
+    preprocesador = ColumnTransformer(
+        transformers=[
+
+            (
+                "numericas",
+                preprocesador_numerico,
+                columnas_numericas
+            ),
+
+            (
+                "categoria",
+                preprocesador_categorico,
+                [COLUMNA_CATEGORICA]
+            )
+        ]
+    )
+
+    pipeline = Pipeline(
+        steps=[
+            (
+                "preprocesamiento",
+                preprocesador
+            ),
+
+            (
+                "modelo",
+                modelo
+            )
+        ]
+    )
+
+    return pipeline
+
+
+# =========================================================
+# CALCULAR MÉTRICAS
+# =========================================================
+
+def calcular_metricas(valores_reales, predicciones):
+
+    rmse = float(
+        np.sqrt(
+            mean_squared_error(
+                valores_reales,
+                predicciones
+            )
+        )
+    )
+
+    r2 = float(
+        r2_score(
+            valores_reales,
+            predicciones
+        )
+    )
+
+    return {
+        "rmse": rmse,
+        "r2": r2
+    }
+
+
+# =========================================================
+# GENERAR IDENTIFICADOR DEL MODELO
+# =========================================================
+
+def generar_identificador(
+    configuracion,
+    version_datos,
+    semilla
+):
+
+    contenido = {
+        "modelo": "REGRESION_LINEAL",
+        "configuracion": configuracion,
+        "version_datos": version_datos,
+        "semilla": semilla
+    }
+
+    texto = json.dumps(
+        contenido,
+        sort_keys=True,
+        separators=(",", ":")
+    )
+
+    return hashlib.sha256(
+        texto.encode("utf-8")
+    ).hexdigest()
+
+
+# =========================================================
+# GUARDAR MODELO DE FORMA ATÓMICA
+# =========================================================
+
+def guardar_modelo_atomico(modelo, ruta_destino):
+
+    ruta_destino.parent.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    descriptor, ruta_temporal = tempfile.mkstemp(
+        prefix="modelo_temporal_",
+        suffix=".joblib",
+        dir=ruta_destino.parent
+    )
+
+    os.close(descriptor)
+
+    try:
+
+        joblib.dump(
+            modelo,
+            ruta_temporal
+        )
+
+        # El archivo definitivo aparece completo
+        # mediante un reemplazo atómico.
+
+        os.replace(
+            ruta_temporal,
+            ruta_destino
+        )
+
+    except Exception:
+
+        if os.path.exists(ruta_temporal):
+            os.remove(ruta_temporal)
+
+        raise
+
+
+# =========================================================
+# ENTRENAR REGRESIÓN LINEAL
+# =========================================================
+
+def entrenar_regresion(
+    configuracion,
+    version_datos,
+    semilla,
+    callback_progreso=None
+):
+
+    logging.info(
+        "Iniciando entrenamiento de regresión lineal."
+    )
+
+    # -----------------------------------------------------
+    # 1. CONFIGURAR COLUMNAS
+    # -----------------------------------------------------
+
+    columnas = obtener_columnas(
+        configuracion
+    )
+
+    global COLUMNAS_NUMERICAS
+    global COLUMNA_CATEGORICA
+
+    COLUMNAS_NUMERICAS = [
+        columnas["distancia"],
+        columnas["ancho"],
+        columnas["largo"],
+        columnas["alto"],
+        columnas["visibilidad"]
+    ]
+
+    COLUMNA_CATEGORICA = columnas["categoria"]
+
+    # -----------------------------------------------------
+    # 2. CARGAR DATOS
+    # -----------------------------------------------------
+
+    datos = cargar_datos(
+        RUTA_DATOS
+    )
+
+    validar_columnas(
+        datos,
+        columnas
+    )
+
+    # -----------------------------------------------------
+    # 3. SEPARAR PARTICIONES
+    # -----------------------------------------------------
+
+    entrenamiento, validacion, prueba = separar_datos(
+        datos,
+        columnas
+    )
+
+    X_train, y_train = preparar_variables(
+        entrenamiento,
+        columnas
+    )
+
+    X_val, y_val = preparar_variables(
+        validacion,
+        columnas
+    )
+
+    X_test, y_test = preparar_variables(
+        prueba,
+        columnas
+    )
+
+    logging.info(
+        "Registros: entrenamiento=%s, validación=%s, prueba=%s",
+        len(X_train),
+        len(X_val),
+        len(X_test)
+    )
+
+    # -----------------------------------------------------
+    # 4. NOTIFICAR INICIO
+    # -----------------------------------------------------
+
+    if callback_progreso:
+
+        callback_progreso(
+            0,
+            1,
+            0.0,
+            0.0
+        )
+
+    # -----------------------------------------------------
+    # 5. CREAR Y ENTRENAR MODELO
+    # -----------------------------------------------------
+
+    modelo = crear_modelo(
+        configuracion
+    )
+
+    modelo.fit(
+        X_train,
+        y_train
+    )
+
+    # -----------------------------------------------------
+    # 6. EVALUAR VALIDACIÓN
+    # -----------------------------------------------------
+
+    predicciones_validacion = modelo.predict(
+        X_val
+    )
+
+    metricas_validacion = calcular_metricas(
+        y_val,
+        predicciones_validacion
+    )
+
+    # -----------------------------------------------------
+    # 7. EVALUAR PRUEBA
+    # -----------------------------------------------------
+
+    predicciones_prueba = modelo.predict(
+        X_test
+    )
+
+    metricas_prueba = calcular_metricas(
+        y_test,
+        predicciones_prueba
+    )
+
+    # -----------------------------------------------------
+    # 8. GUARDAR MODELO
+    # -----------------------------------------------------
+
+    identificador = generar_identificador(
+        configuracion,
+        version_datos,
+        semilla
+    )
+
+    ruta_modelo = (
+        RUTA_MODELOS
+        / f"regresion_{identificador}.joblib"
+    )
+
+    guardar_modelo_atomico(
+        modelo,
+        ruta_modelo
+    )
+
+    # -----------------------------------------------------
+    # 9. PREPARAR MÉTRICAS
+    # -----------------------------------------------------
+
+    metricas = {
+
+        "modelo": "REGRESION_LINEAL",
+
+        "algoritmo": configuracion.get(
+            "algoritmo",
+            "ridge"
+        ),
+
+        "alpha": float(
+            configuracion.get(
+                "alpha",
+                1.0
+            )
+        ),
+
+        "normalizar": bool(
+            configuracion.get(
+                "normalizar",
+                True
+            )
+        ),
+
+        "validation_rmse": metricas_validacion["rmse"],
+
+        "validation_r2": metricas_validacion["r2"],
+
+        "test_rmse": metricas_prueba["rmse"],
+
+        "test_r2": metricas_prueba["r2"],
+
+        "registros_entrenamiento": len(X_train),
+
+        "registros_validacion": len(X_val),
+
+        "registros_prueba": len(X_test),
+
+        "semilla": int(semilla),
+
+        "version_datos": version_datos
+    }
+
+    # -----------------------------------------------------
+    # 10. NOTIFICAR FINALIZACIÓN
+    # -----------------------------------------------------
+
+    if callback_progreso:
+
+        callback_progreso(
+            1,
+            1,
+            metricas["validation_rmse"],
+            100.0
+        )
+
+    logging.info(
+        "Entrenamiento terminado. Validation RMSE: %.4f | "
+        "Validation R2: %.4f",
+        metricas["validation_rmse"],
+        metricas["validation_r2"]
+    )
+
+    return {
+        "metricas": metricas,
+        "ruta_modelo": str(ruta_modelo)
+    }

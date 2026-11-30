@@ -1,0 +1,1 @@
+#Sirve para identificar comunicacion como un paquete de Python, pa tener mas orden en el proyevto
