@@ -4,6 +4,7 @@ import json
 import hashlib
 import logging
 import tempfile
+import time
 
 from pathlib import Path
 
@@ -16,7 +17,11 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from sklearn.impute import SimpleImputer
 from sklearn.neural_network import MLPRegressor
-from sklearn.metrics import mean_squared_error, r2_score
+from sklearn.metrics import (
+    mean_absolute_error,
+    mean_squared_error,
+    r2_score
+)
 
 
 # =========================================================
@@ -351,7 +356,15 @@ def calcular_metricas(valores_reales, predicciones):
         )
     )
 
+    mae = float(
+        mean_absolute_error(
+            valores_reales,
+            predicciones
+        )
+    )
+
     return {
+        "mae": mae,
         "rmse": rmse,
         "r2": r2
     }
@@ -456,7 +469,8 @@ def entrenar_mlp(
     configuracion,
     version_datos,
     semilla,
-    callback_progreso=None
+    callback_progreso=None,
+    callback_historial=None
 ):
 
     logging.info(
@@ -606,6 +620,7 @@ def entrenar_mlp(
 
     preprocesador = None
     epoca_inicial = 0
+    historial = []
 
     if ruta_checkpoint.exists():
 
@@ -625,6 +640,11 @@ def entrenar_mlp(
 
             epoca_inicial = int(
                 checkpoint["epoca"]
+            )
+
+            # Los checkpoints antiguos no incluyen historial.
+            historial = list(
+                checkpoint.get("historial", [])
             )
 
             logging.info(
@@ -682,6 +702,8 @@ def entrenar_mlp(
 
     for epoca in range(epoca_inicial + 1, epocas + 1):
 
+        inicio_epoca = time.time()
+
         modelo.fit(
             X_train,
             y_train
@@ -695,17 +717,44 @@ def entrenar_mlp(
             epoca / epocas
         ) * 100.0
 
+        # train_loss y val_loss usan la misma definición (MSE) para
+        # que las curvas sean comparables.
+        metricas_epoca = calcular_metricas(
+            y_val,
+            modelo.predict(X_val)
+        )
+
+        historial.append({
+            "epoca": epoca,
+            "train_loss": float(
+                mean_squared_error(
+                    y_train,
+                    modelo.predict(X_train)
+                )
+            ),
+            "val_loss": metricas_epoca["rmse"] ** 2,
+            "val_mae": metricas_epoca["mae"],
+            "val_rmse": metricas_epoca["rmse"],
+            "val_r2": metricas_epoca["r2"],
+            "learning_rate": modelo.learning_rate_init,
+            "tiempo_epoca_s": time.time() - inicio_epoca
+        })
+
         contenido_checkpoint = {
             "identificador": identificador,
             "epoca": epoca,
             "preprocesador": preprocesador,
-            "modelo": modelo
+            "modelo": modelo,
+            "historial": historial
         }
 
         guardar_checkpoint(
             contenido_checkpoint,
             ruta_checkpoint
         )
+
+        if callback_historial:
+            callback_historial(historial)
 
         logging.info(
             "Época %s/%s | Pérdida: %.4f",
@@ -784,9 +833,13 @@ def entrenar_mlp(
 
         "normalizar": normalizar,
 
+        "validation_mae": metricas_validacion["mae"],
+
         "validation_rmse": metricas_validacion["rmse"],
 
         "validation_r2": metricas_validacion["r2"],
+
+        "test_mae": metricas_prueba["mae"],
 
         "test_rmse": metricas_prueba["rmse"],
 
@@ -813,5 +866,17 @@ def entrenar_mlp(
 
     return {
         "metricas": metricas,
-        "ruta_modelo": str(ruta_modelo)
+        "ruta_modelo": str(ruta_modelo),
+        "historial": historial,
+        "epocas_totales": epocas,
+        "reanudado_desde": epoca_inicial,
+        "hiperparametros": {
+            clave: metricas[clave]
+            for clave in (
+                "capas_ocultas",
+                "tasa_aprendizaje",
+                "epocas",
+                "normalizar"
+            )
+        }
     }

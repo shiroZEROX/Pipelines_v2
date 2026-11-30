@@ -4,6 +4,7 @@ import json
 import hashlib
 import logging
 import tempfile
+import time
 
 from pathlib import Path
 
@@ -16,7 +17,11 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import Ridge, Lasso
-from sklearn.metrics import mean_squared_error, r2_score
+from sklearn.metrics import (
+    mean_absolute_error,
+    mean_squared_error,
+    r2_score
+)
 
 
 # =========================================================
@@ -424,7 +429,15 @@ def calcular_metricas(valores_reales, predicciones):
         )
     )
 
+    mae = float(
+        mean_absolute_error(
+            valores_reales,
+            predicciones
+        )
+    )
+
     return {
+        "mae": mae,
         "rmse": rmse,
         "r2": r2
     }
@@ -508,7 +521,8 @@ def entrenar_regresion(
     configuracion,
     version_datos,
     semilla,
-    callback_progreso=None
+    callback_progreso=None,
+    callback_historial=None
 ):
 
     logging.info(
@@ -601,6 +615,8 @@ def entrenar_regresion(
         configuracion
     )
 
+    inicio_ajuste = time.time()
+
     modelo.fit(
         X_train,
         y_train
@@ -618,6 +634,30 @@ def entrenar_regresion(
         y_val,
         predicciones_validacion
     )
+
+    # Ridge y Lasso se ajustan en un solo paso y no tienen tasa de
+    # aprendizaje: el historial tiene una única iteración.
+    # Las pérdidas son el MSE, sin el término de regularización.
+    perdida_entrenamiento = float(
+        mean_squared_error(
+            y_train,
+            modelo.predict(X_train)
+        )
+    )
+
+    historial = [{
+        "iteracion": 1,
+        "train_loss": perdida_entrenamiento,
+        "val_loss": metricas_validacion["rmse"] ** 2,
+        "val_mae": metricas_validacion["mae"],
+        "val_rmse": metricas_validacion["rmse"],
+        "val_r2": metricas_validacion["r2"],
+        "learning_rate": None,
+        "tiempo_epoca_s": time.time() - inicio_ajuste
+    }]
+
+    if callback_historial:
+        callback_historial(historial)
 
     # -----------------------------------------------------
     # 7. EVALUAR PRUEBA
@@ -679,9 +719,13 @@ def entrenar_regresion(
             )
         ),
 
+        "validation_mae": metricas_validacion["mae"],
+
         "validation_rmse": metricas_validacion["rmse"],
 
         "validation_r2": metricas_validacion["r2"],
+
+        "test_mae": metricas_prueba["mae"],
 
         "test_rmse": metricas_prueba["rmse"],
 
@@ -720,5 +764,12 @@ def entrenar_regresion(
 
     return {
         "metricas": metricas,
-        "ruta_modelo": str(ruta_modelo)
+        "ruta_modelo": str(ruta_modelo),
+        "historial": historial,
+        "epocas_totales": 1,
+        "reanudado_desde": 0,
+        "hiperparametros": {
+            clave: metricas[clave]
+            for clave in ("algoritmo", "alpha", "normalizar")
+        }
     }
