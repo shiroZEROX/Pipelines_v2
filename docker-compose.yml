@@ -23,6 +23,7 @@ services:
     volumes:
       - ./datos/procesados:/workspace/datos/procesados:ro
       - ./resultados:/workspace/resultados
+      - ./runs:/workspace/runs
     networks:
       - grpc-net
 
