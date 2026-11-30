@@ -14,7 +14,8 @@ RUN pip3 install --break-system-packages --no-cache-dir \
     grpcio grpcio-tools \
     numpy==1.26.4 \
     pandas==2.2.3 \
-    scikit-learn==1.7.2
+    scikit-learn==1.7.2 \
+    matplotlib==3.9.4
 
 # Se instala PyTorch en su versión para CPU
 RUN pip3 install --break-system-packages --no-cache-dir \
@@ -31,12 +32,14 @@ COPY servidor_cliente/ ./servidor_cliente/
 COPY trabajadores/ ./trabajadores/
 COPY modelos/ ./modelos/
 COPY comunicacion/ ./comunicacion/
+COPY resultados/ver_resultados.py ./resultados/
 
 # Se crean las carpetas para datos y resultados
 RUN mkdir -p datos/procesados \
     resultados/modelos \
     resultados/metricas \
-    resultados/checkpoints
+    resultados/checkpoints \
+    runs
 
 # Se genera el código de Python a partir del .proto
 RUN python3 -m grpc_tools.protoc \
