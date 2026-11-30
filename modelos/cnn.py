@@ -3,6 +3,7 @@ import json
 import hashlib
 import logging
 import tempfile
+import time
 
 from pathlib import Path
 
@@ -346,12 +347,19 @@ def evaluar_modelo(modelo, imagenes, etiquetas):
 
     with torch.no_grad():
 
-        predicciones = modelo(
+        salidas = modelo(
             imagenes.to(DISPOSITIVO)
         )
 
+        perdida = float(
+            F.cross_entropy(
+                salidas,
+                etiquetas.to(DISPOSITIVO)
+            ).item()
+        )
+
         predicciones = torch.argmax(
-            predicciones,
+            salidas,
             dim=1
         )
 
@@ -373,6 +381,7 @@ def evaluar_modelo(modelo, imagenes, etiquetas):
     )
 
     return {
+        "loss": perdida,
         "accuracy": exactitud,
         "matriz_confusion": matriz.tolist()
     }
@@ -471,7 +480,8 @@ def entrenar_cnn(
     configuracion,
     version_datos,
     semilla,
-    callback_progreso=None
+    callback_progreso=None,
+    callback_historial=None
 ):
 
     logging.info(
@@ -701,6 +711,7 @@ def entrenar_cnn(
     )
 
     epoca_inicial = 0
+    historial = []
 
     # -----------------------------------------------------
     # 10. RECUPERAR CHECKPOINT SI EXISTE
@@ -742,6 +753,11 @@ def entrenar_cnn(
                 checkpoint["epoca"]
             )
 
+            # Los checkpoints antiguos no incluyen historial.
+            historial = list(
+                checkpoint.get("historial", [])
+            )
+
             logging.info(
                 "Entrenamiento recuperado desde la época %s.",
                 epoca_inicial
@@ -767,6 +783,8 @@ def entrenar_cnn(
         )
 
     for epoca in range(epoca_inicial + 1, epocas + 1):
+
+        inicio_epoca = time.time()
 
         modelo.train()
 
@@ -822,6 +840,21 @@ def entrenar_cnn(
             perdida_promedio
         )
 
+        metricas_epoca = evaluar_modelo(
+            modelo,
+            X_val,
+            y_val
+        )
+
+        historial.append({
+            "epoca": epoca,
+            "train_loss": float(perdida_promedio),
+            "val_loss": metricas_epoca["loss"],
+            "val_accuracy": metricas_epoca["accuracy"],
+            "learning_rate": optimizador.param_groups[0]["lr"],
+            "tiempo_epoca_s": time.time() - inicio_epoca
+        })
+
         # Guardar el estado completo al finalizar la época.
 
         contenido_checkpoint = {
@@ -831,13 +864,17 @@ def entrenar_cnn(
             "optimizador_state_dict": optimizador.state_dict(),
             "generador_estado": generador.get_state(),
             "estado_rng_torch": torch.get_rng_state(),
-            "estado_rng_numpy": np.random.get_state()
+            "estado_rng_numpy": np.random.get_state(),
+            "historial": historial
         }
 
         guardar_checkpoint(
             contenido_checkpoint,
             ruta_checkpoint
         )
+
+        if callback_historial:
+            callback_historial(historial)
 
         if callback_progreso:
 
@@ -922,12 +959,20 @@ def entrenar_cnn(
 
         "batch_size": batch_size,
 
+        "validation_loss": (
+            metricas_validacion["loss"]
+        ),
+
         "validation_accuracy": (
             metricas_validacion["accuracy"]
         ),
 
         "validation_matriz_confusion": (
             metricas_validacion["matriz_confusion"]
+        ),
+
+        "test_loss": (
+            metricas_prueba["loss"]
         ),
 
         "test_accuracy": (
@@ -961,5 +1006,18 @@ def entrenar_cnn(
 
     return {
         "metricas": metricas,
-        "ruta_modelo": str(ruta_modelo)
+        "ruta_modelo": str(ruta_modelo),
+        "historial": historial,
+        "epocas_totales": epocas,
+        "reanudado_desde": epoca_inicial,
+        "hiperparametros": {
+            clave: metricas[clave]
+            for clave in (
+                "filtros",
+                "tasa_aprendizaje",
+                "tamano_imagen",
+                "epocas",
+                "batch_size"
+            )
+        }
     }
