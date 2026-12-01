@@ -9,7 +9,8 @@ from itertools import product
 
 GRID_REGRESION_LINEAL = {
     "algoritmo": ["ridge", "lasso"],
-    "alpha": [0.01, 0.1, 1.0, 10.0]
+    "alpha": [0.01, 0.1, 1.0, 10.0],
+    "caracteristicas": ["basicas", "geometricas"]
 }
 
 GRID_MLP = {
