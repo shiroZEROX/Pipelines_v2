@@ -1,0 +1,10 @@
+semilla 42                                  val R2 val RMSE test MAE test RMSE test R2
+ANTES  csv v1, config por defecto           0.1044   107.60    28.74     81.12  0.7109
+csv v2, config por defecto                  0.1005   107.84    31.20     89.91  0.6449
+csv v2, solo escalar objetivo               0.0662   109.88    37.32     82.76  0.6991
+DESPUES csv v2, features geometricas        0.8317    46.64    21.69     59.10  0.8465
+
+estabilidad, semillas 0-4 (media ± desv.)
+ANTES  csv v1, config por defecto          val_r2 0.171±0.142  test_r2 0.603±0.056  test_rmse 94.890±6.617
+csv v2, config por defecto                 val_r2 0.257±0.089  test_r2 0.554±0.078  test_rmse 100.321±9.366
+DESPUES csv v2, features geometricas       val_r2 0.825±0.003  test_r2 0.844±0.005  test_rmse 59.626±0.937

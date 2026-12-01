@@ -17,6 +17,8 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from sklearn.impute import SimpleImputer
 from sklearn.neural_network import MLPRegressor
+
+from modelos.regresion_lineal import CaracteristicasGeometricas
 from sklearn.metrics import (
     mean_absolute_error,
     mean_squared_error,
@@ -271,7 +273,7 @@ def preparar_variables(datos, columnas):
 # CREAR PREPROCESADOR
 # =========================================================
 
-def crear_preprocesador(columnas, normalizar):
+def crear_preprocesador(columnas, normalizar, caracteristicas="basicas"):
 
     columnas_numericas = [
         columnas["distancia"],
@@ -289,6 +291,15 @@ def crear_preprocesador(columnas, normalizar):
             SimpleImputer(strategy="median")
         )
     ]
+
+    if caracteristicas == "geometricas":
+
+        transformaciones_numericas.append(
+            (
+                "geometricas",
+                CaracteristicasGeometricas()
+            )
+        )
 
     if normalizar:
 
@@ -515,6 +526,29 @@ def entrenar_mlp(
         )
     )
 
+    # Escalar el objetivo: el MLP ajusta (y - media) / desviación de
+    # entrenamiento y las predicciones se devuelven en la escala original.
+    escalar_objetivo = bool(
+        configuracion.get(
+            "escalar_objetivo",
+            False
+        )
+    )
+
+    caracteristicas = str(
+        configuracion.get(
+            "caracteristicas",
+            "basicas"
+        )
+    ).lower()
+
+    if caracteristicas not in ("basicas", "geometricas"):
+
+        raise ValueError(
+            "Características no soportadas. Utilice: "
+            "basicas, geometricas."
+        )
+
     if not isinstance(capas_ocultas, (list, tuple)) or not capas_ocultas:
 
         raise ValueError(
@@ -666,7 +700,8 @@ def entrenar_mlp(
 
         preprocesador = crear_preprocesador(
             columnas,
-            normalizar
+            normalizar,
+            caracteristicas
         )
 
         X_train = preprocesador.fit_transform(
@@ -687,6 +722,28 @@ def entrenar_mlp(
         X_test
     )
 
+    # Escala del objetivo (solo con entrenamiento).
+    if escalar_objetivo:
+
+        media_objetivo = float(y_train.mean())
+        desviacion_objetivo = float(y_train.std()) or 1.0
+
+    else:
+
+        media_objetivo = 0.0
+        desviacion_objetivo = 1.0
+
+    y_ajuste = (
+        np.asarray(y_train, dtype=float) - media_objetivo
+    ) / desviacion_objetivo
+
+    def predecir(entradas):
+
+        return (
+            modelo.predict(entradas) * desviacion_objetivo
+            + media_objetivo
+        )
+
     # -----------------------------------------------------
     # 8. ENTRENAR MODELO Y GUARDAR CHECKPOINTS
     # -----------------------------------------------------
@@ -706,7 +763,7 @@ def entrenar_mlp(
 
         modelo.fit(
             X_train,
-            y_train
+            y_ajuste
         )
 
         perdida = float(
@@ -721,7 +778,7 @@ def entrenar_mlp(
         # que las curvas sean comparables.
         metricas_epoca = calcular_metricas(
             y_val,
-            modelo.predict(X_val)
+            predecir(X_val)
         )
 
         historial.append({
@@ -729,7 +786,7 @@ def entrenar_mlp(
             "train_loss": float(
                 mean_squared_error(
                     y_train,
-                    modelo.predict(X_train)
+                    predecir(X_train)
                 )
             ),
             "val_loss": metricas_epoca["rmse"] ** 2,
@@ -776,7 +833,7 @@ def entrenar_mlp(
     # 9. EVALUAR VALIDACIÓN
     # -----------------------------------------------------
 
-    predicciones_validacion = modelo.predict(
+    predicciones_validacion = predecir(
         X_val
     )
 
@@ -789,7 +846,7 @@ def entrenar_mlp(
     # 10. EVALUAR PRUEBA
     # -----------------------------------------------------
 
-    predicciones_prueba = modelo.predict(
+    predicciones_prueba = predecir(
         X_test
     )
 
@@ -809,7 +866,11 @@ def entrenar_mlp(
 
     contenido_modelo = {
         "preprocesador": preprocesador,
-        "modelo": modelo
+        "modelo": modelo,
+        "objetivo": {
+            "media": media_objetivo,
+            "desviacion": desviacion_objetivo
+        }
     }
 
     guardar_modelo_atomico(
@@ -832,6 +893,10 @@ def entrenar_mlp(
         "epocas": epocas,
 
         "normalizar": normalizar,
+
+        "escalar_objetivo": escalar_objetivo,
+
+        "caracteristicas": caracteristicas,
 
         "validation_mae": metricas_validacion["mae"],
 
@@ -876,7 +941,9 @@ def entrenar_mlp(
                 "capas_ocultas",
                 "tasa_aprendizaje",
                 "epocas",
-                "normalizar"
+                "normalizar",
+                "escalar_objetivo",
+                "caracteristicas"
             )
         }
     }
