@@ -32,14 +32,13 @@ services:
     image: proyecto_pipelines_img
     command: ["python3", "-m", "servidor_cliente.cliente"]
     environment:
-      - DIRECCION_COORDINADOR=servidor:50051
+      - SERVIDOR_COORDINADOR=servidor:50051
     depends_on:
       - servidor
     volumes:
       - ./resultados:/workspace/resultados
     networks:
       - grpc-net
-    profiles: ["cliente"]
 
 networks:
   grpc-net:
