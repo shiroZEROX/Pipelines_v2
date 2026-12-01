@@ -17,11 +17,11 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 
 # Se instala gRPC
-RUN pip3 install grpcio grpcio-tools
+RUN pip3 install grpcio==1.76.0 grpcio-tools==1.76.0
 
 # Se instalan las bibliotecas para los modelos (capas separadas)
 RUN pip3 install numpy==1.26.4 pandas==2.2.3
-RUN pip3 install scikit-learn==1.7.2 matplotlib==3.9.4
+RUN pip3 install scikit-learn==1.7.2 joblib==1.5.2 matplotlib==3.9.4
 
 # Se instala PyTorch en su versión para CPU
 RUN pip3 install torch==2.9.1+cpu \

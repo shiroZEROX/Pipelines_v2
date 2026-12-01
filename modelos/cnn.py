@@ -338,6 +338,60 @@ def separar_datos(imagenes, etiquetas, particiones):
 
 
 # =========================================================
+# AUMENTO DE DATOS
+# =========================================================
+
+def aumentar_lote(imagenes, generador, desplazamiento=4):
+    """
+    Volteo horizontal, traslación de hasta `desplazamiento` píxeles y
+    cambio de brillo/contraste. Usa el generador del entrenamiento para
+    que sea reproducible con la semilla y con la reanudación.
+    """
+
+    n, _, alto, ancho = imagenes.shape
+
+    volteo = torch.rand(n, generator=generador) < 0.5
+
+    imagenes = torch.where(
+        volteo.view(-1, 1, 1, 1),
+        imagenes.flip(3),
+        imagenes
+    )
+
+    relleno = F.pad(
+        imagenes,
+        (desplazamiento,) * 4,
+        mode="replicate"
+    )
+
+    saltos = torch.randint(
+        0,
+        2 * desplazamiento + 1,
+        (n, 2),
+        generator=generador
+    )
+
+    imagenes = torch.stack([
+        relleno[
+            i,
+            :,
+            saltos[i, 0]:saltos[i, 0] + alto,
+            saltos[i, 1]:saltos[i, 1] + ancho
+        ]
+        for i in range(n)
+    ])
+
+    brillo = 0.8 + 0.4 * torch.rand(n, 1, 1, 1, generator=generador)
+    contraste = 0.8 + 0.4 * torch.rand(n, 1, 1, 1, generator=generador)
+
+    media = imagenes.mean(dim=(1, 2, 3), keepdim=True)
+
+    imagenes = (imagenes - media) * contraste + media * brillo
+
+    return imagenes.clamp(0.0, 1.0)
+
+
+# =========================================================
 # EVALUAR MODELO
 # =========================================================
 
@@ -557,6 +611,27 @@ def entrenar_cnn(
             "El tamaño del lote debe ser mayor que cero."
         )
 
+    # Opciones para mejorar la generalización (desactivadas por
+    # defecto para conservar el comportamiento anterior).
+    normalizar_imagenes = bool(
+        configuracion.get("normalizar_imagenes", False)
+    )
+
+    aumento = bool(
+        configuracion.get("aumento", False)
+    )
+
+    # Épocas sin mejora de val_loss antes de detener (0 = sin parada).
+    paciencia = int(
+        configuracion.get("paciencia", 0)
+    )
+
+    if paciencia < 0:
+
+        raise ValueError(
+            "La paciencia no puede ser negativa."
+        )
+
     # -----------------------------------------------------
     # 2. CONFIGURAR SEMILLA
     # -----------------------------------------------------
@@ -670,6 +745,27 @@ def entrenar_cnn(
         len(X_test)
     )
 
+    # Media y desviación por canal, solo con entrenamiento.
+    if normalizar_imagenes:
+
+        media_canal = X_train.mean(dim=(0, 2, 3), keepdim=True)
+
+        desv_canal = X_train.std(
+            dim=(0, 2, 3),
+            keepdim=True
+        ).clamp_min(1e-6)
+
+    else:
+
+        media_canal = torch.zeros(1, X_train.shape[1], 1, 1)
+        desv_canal = torch.ones(1, X_train.shape[1], 1, 1)
+
+    def normalizar(lote):
+        return (lote - media_canal) / desv_canal
+
+    X_val = normalizar(X_val)
+    X_test = normalizar(X_test)
+
     # -----------------------------------------------------
     # 8. CREAR DATASET Y CARGADOR
     # -----------------------------------------------------
@@ -713,6 +809,10 @@ def entrenar_cnn(
     epoca_inicial = 0
     historial = []
 
+    mejor_perdida = float("inf")
+    mejor_estado = None
+    sin_mejora = 0
+
     # -----------------------------------------------------
     # 10. RECUPERAR CHECKPOINT SI EXISTE
     # -----------------------------------------------------
@@ -753,6 +853,13 @@ def entrenar_cnn(
                 checkpoint["epoca"]
             )
 
+            mejor_perdida = checkpoint.get(
+                "mejor_perdida",
+                float("inf")
+            )
+            mejor_estado = checkpoint.get("mejor_estado")
+            sin_mejora = int(checkpoint.get("sin_mejora", 0))
+
             # Los checkpoints antiguos no incluyen historial.
             historial = list(
                 checkpoint.get("historial", [])
@@ -782,7 +889,13 @@ def entrenar_cnn(
             (epoca_inicial / epocas) * 100.0
         )
 
+    epoca = epoca_inicial
+
     for epoca in range(epoca_inicial + 1, epocas + 1):
+
+        if paciencia and sin_mejora >= paciencia:
+            epoca -= 1
+            break
 
         inicio_epoca = time.time()
 
@@ -794,7 +907,13 @@ def entrenar_cnn(
 
         for imagenes_lote, etiquetas_lote in cargador:
 
-            imagenes_lote = imagenes_lote.to(
+            if aumento:
+                imagenes_lote = aumentar_lote(
+                    imagenes_lote,
+                    generador
+                )
+
+            imagenes_lote = normalizar(imagenes_lote).to(
                 DISPOSITIVO
             )
 
@@ -855,6 +974,19 @@ def entrenar_cnn(
             "tiempo_epoca_s": time.time() - inicio_epoca
         })
 
+        if metricas_epoca["loss"] < mejor_perdida:
+
+            mejor_perdida = metricas_epoca["loss"]
+            mejor_estado = {
+                clave: valor.detach().clone()
+                for clave, valor in modelo.state_dict().items()
+            }
+            sin_mejora = 0
+
+        else:
+
+            sin_mejora += 1
+
         # Guardar el estado completo al finalizar la época.
 
         contenido_checkpoint = {
@@ -865,7 +997,10 @@ def entrenar_cnn(
             "generador_estado": generador.get_state(),
             "estado_rng_torch": torch.get_rng_state(),
             "estado_rng_numpy": np.random.get_state(),
-            "historial": historial
+            "historial": historial,
+            "mejor_perdida": mejor_perdida,
+            "mejor_estado": mejor_estado,
+            "sin_mejora": sin_mejora
         }
 
         guardar_checkpoint(
@@ -884,6 +1019,22 @@ def entrenar_cnn(
                 float(perdida_promedio),
                 float(progreso)
             )
+
+    # Con parada anticipada se conservan los pesos de mejor val_loss.
+    if paciencia and mejor_estado is not None:
+
+        modelo.load_state_dict(mejor_estado)
+
+    epocas_ejecutadas = max(epoca, epoca_inicial)
+
+    if callback_progreso and epocas_ejecutadas < epocas:
+
+        callback_progreso(
+            epocas_ejecutadas,
+            epocas,
+            float(historial[-1]["train_loss"]) if historial else 0.0,
+            100.0
+        )
 
     # -----------------------------------------------------
     # 12. EVALUAR VALIDACIÓN
@@ -930,6 +1081,10 @@ def entrenar_cnn(
 
         "tamano_imagen": tamano_imagen,
 
+        "media_canal": media_canal.flatten().tolist(),
+
+        "desv_canal": desv_canal.flatten().tolist(),
+
         "version_datos": version_datos,
 
         "semilla": semilla
@@ -958,6 +1113,14 @@ def entrenar_cnn(
         "epocas": epocas,
 
         "batch_size": batch_size,
+
+        "normalizar_imagenes": normalizar_imagenes,
+
+        "aumento": aumento,
+
+        "paciencia": paciencia,
+
+        "epocas_ejecutadas": epocas_ejecutadas,
 
         "validation_loss": (
             metricas_validacion["loss"]
@@ -1008,7 +1171,7 @@ def entrenar_cnn(
         "metricas": metricas,
         "ruta_modelo": str(ruta_modelo),
         "historial": historial,
-        "epocas_totales": epocas,
+        "epocas_totales": epocas_ejecutadas,
         "reanudado_desde": epoca_inicial,
         "hiperparametros": {
             clave: metricas[clave]
@@ -1017,7 +1180,10 @@ def entrenar_cnn(
                 "tasa_aprendizaje",
                 "tamano_imagen",
                 "epocas",
-                "batch_size"
+                "batch_size",
+                "normalizar_imagenes",
+                "aumento",
+                "paciencia"
             )
         }
     }

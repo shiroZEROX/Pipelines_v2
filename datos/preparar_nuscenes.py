@@ -298,7 +298,10 @@ def obtener_visibilidad(nusc, token_visibilidad):
             token_visibilidad
         )
 
-        return int(registro["level"])
+        # "level" es texto ("v0-40", "v40-60", ...): int() fallaba y la
+        # visibilidad salia siempre 0. El token del nivel es el numero
+        # 1 (0-40 %) a 4 (80-100 %), segun visibility.json.
+        return int(registro["token"])
 
     except (KeyError, ValueError, TypeError):
 

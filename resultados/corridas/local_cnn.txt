@@ -1,0 +1,1 @@
+{'modelo': 'CNN', 'filtros': 16, 'tasa_aprendizaje': 0.001, 'tamano_imagen': 64, 'epocas': 50, 'batch_size': 32, 'validation_loss': 0.5266, 'validation_accuracy': 0.8059, 'test_loss': 1.079, 'test_accuracy': 0.6459, 'registros_entrenamiento': 3814, 'registros_validacion': 943, 'registros_prueba': 627, 'semilla': 42, 'version_datos': 'cmp-cnn'} 126s

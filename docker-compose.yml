@@ -8,6 +8,7 @@ services:
     ports:
       - "50051:50051"
     volumes:
+      - ./datos/procesados:/workspace/datos/procesados:ro
       - ./resultados:/workspace/resultados
     networks:
       - grpc-net

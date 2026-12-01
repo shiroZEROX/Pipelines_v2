@@ -16,7 +16,9 @@ from sklearn.compose import ColumnTransformer
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from sklearn.impute import SimpleImputer
-from sklearn.linear_model import Ridge, Lasso
+from sklearn.base import BaseEstimator, TransformerMixin
+from sklearn.linear_model import Ridge, Lasso, RidgeCV, ElasticNetCV
+from sklearn.model_selection import GroupKFold
 from sklearn.metrics import (
     mean_absolute_error,
     mean_squared_error,
@@ -281,10 +283,65 @@ def preparar_variables(datos, columnas):
 
 
 # =========================================================
+# CARACTERÍSTICAS GEOMÉTRICAS
+# =========================================================
+
+class CaracteristicasGeometricas(BaseEstimator, TransformerMixin):
+    """
+    Recibe [distancia, ancho, largo, alto, visibilidad] y devuelve
+    variables con la forma física del problema: los puntos LiDAR que
+    recibe un objeto crecen con su superficie y caen con el cuadrado
+    de la distancia, y la oclusión los reduce. Una recta sobre las
+    medidas crudas no puede representar esa relación.
+    """
+
+    NOMBRES = [
+        "log_distancia", "inv_distancia", "inv_distancia2",
+        "log_area", "log_volumen", "log_ancho", "log_largo", "log_alto",
+        "area_d2", "volumen_d2", "frente_d2",
+        "visibilidad", "vis_1", "vis_2", "vis_3",
+        "vis_area_d2", "vis_inv_d2"
+    ]
+
+    def fit(self, X, y=None):
+        return self
+
+    def transform(self, X):
+
+        X = np.asarray(X, dtype=float)
+
+        distancia = np.maximum(X[:, 0], 1.0)
+        ancho = np.maximum(X[:, 1], 1e-3)
+        largo = np.maximum(X[:, 2], 1e-3)
+        alto = np.maximum(X[:, 3], 1e-3)
+        visibilidad = X[:, 4]
+
+        area = ancho * largo
+        volumen = area * alto
+        d2 = distancia ** 2
+
+        return np.column_stack([
+            np.log(distancia), 1 / distancia, 1 / d2,
+            np.log(area), np.log(volumen),
+            np.log(ancho), np.log(largo), np.log(alto),
+            area / d2, volumen / d2, ancho * alto / d2,
+            visibilidad,
+            visibilidad == 1, visibilidad == 2, visibilidad == 3,
+            visibilidad * area / d2 / 4,
+            visibilidad / d2 / 4
+        ]).astype(float)
+
+
+ALGORITMOS = ("ridge", "lasso", "ridgecv", "elasticnet")
+
+CARACTERISTICAS = ("basicas", "geometricas")
+
+
+# =========================================================
 # CREAR PIPELINE DE PREPROCESAMIENTO Y MODELO
 # =========================================================
 
-def crear_modelo(configuracion):
+def crear_modelo(configuracion, validacion_cruzada=5):
 
     algoritmo = str(
         configuracion.get(
@@ -313,7 +370,39 @@ def crear_modelo(configuracion):
             "El valor de alpha debe ser mayor que cero."
         )
 
-    if algoritmo == "ridge":
+    caracteristicas = str(
+        configuracion.get(
+            "caracteristicas",
+            "basicas"
+        )
+    ).lower()
+
+    if caracteristicas not in CARACTERISTICAS:
+
+        raise ValueError(
+            "Características no soportadas. Utilice: "
+            + ", ".join(CARACTERISTICAS)
+        )
+
+    if algoritmo == "ridgecv":
+
+        # alpha se elige por validación cruzada sobre entrenamiento.
+        modelo = RidgeCV(
+            alphas=np.logspace(-3, 3, 25),
+            cv=validacion_cruzada
+        )
+
+    elif algoritmo == "elasticnet":
+
+        modelo = ElasticNetCV(
+            l1_ratio=[0.1, 0.5, 0.9, 1.0],
+            alphas=np.logspace(-4, 1, 30),
+            cv=validacion_cruzada,
+            max_iter=20000,
+            random_state=42
+        )
+
+    elif algoritmo == "ridge":
 
         modelo = Ridge(
             alpha=alpha
@@ -330,7 +419,8 @@ def crear_modelo(configuracion):
     else:
 
         raise ValueError(
-            "Algoritmo no soportado. Utilice Ridge o Lasso."
+            "Algoritmo no soportado. Utilice: "
+            + ", ".join(ALGORITMOS)
         )
 
     columnas_numericas = COLUMNAS_NUMERICAS
@@ -341,6 +431,15 @@ def crear_modelo(configuracion):
             SimpleImputer(strategy="median")
         )
     ]
+
+    if caracteristicas == "geometricas":
+
+        transformaciones_numericas.append(
+            (
+                "geometricas",
+                CaracteristicasGeometricas()
+            )
+        )
 
     if normalizar:
 
@@ -611,8 +710,28 @@ def entrenar_regresion(
     # 5. CREAR Y ENTRENAR MODELO
     # -----------------------------------------------------
 
+    # La validación cruzada de RidgeCV/ElasticNetCV usa solo
+    # entrenamiento y agrupa por escena para no filtrar escenas.
+    validacion_cruzada = 5
+
+    if columnas["escena"] in entrenamiento.columns:
+
+        grupos = entrenamiento.loc[
+            X_train.index,
+            columnas["escena"]
+        ]
+
+        if grupos.nunique() >= 2:
+
+            validacion_cruzada = list(
+                GroupKFold(
+                    n_splits=min(5, grupos.nunique())
+                ).split(X_train, y_train, grupos)
+            )
+
     modelo = crear_modelo(
-        configuracion
+        configuracion,
+        validacion_cruzada
     )
 
     inicio_ajuste = time.time()
@@ -672,6 +791,29 @@ def entrenar_regresion(
         predicciones_prueba
     )
 
+    # Referencia: predecir siempre la media de entrenamiento.
+    media_entrenamiento = float(y_train.mean())
+
+    base_validacion = calcular_metricas(
+        y_val,
+        np.full(len(y_val), media_entrenamiento)
+    )
+
+    base_prueba = calcular_metricas(
+        y_test,
+        np.full(len(y_test), media_entrenamiento)
+    )
+
+    estimador = modelo.named_steps["modelo"]
+
+    alpha_final = float(
+        getattr(
+            estimador,
+            "alpha_",
+            getattr(estimador, "alpha", configuracion.get("alpha", 1.0))
+        )
+    )
+
     # -----------------------------------------------------
     # 8. GUARDAR MODELO
     # -----------------------------------------------------
@@ -705,12 +847,18 @@ def entrenar_regresion(
             "ridge"
         ),
 
-        "alpha": float(
-            configuracion.get(
-                "alpha",
-                1.0
-            )
-        ),
+        "alpha": alpha_final,
+
+        "caracteristicas": str(
+            configuracion.get("caracteristicas", "basicas")
+        ).lower(),
+
+        "baseline_media_validation_mae": base_validacion["mae"],
+        "baseline_media_validation_rmse": base_validacion["rmse"],
+        "baseline_media_validation_r2": base_validacion["r2"],
+        "baseline_media_test_mae": base_prueba["mae"],
+        "baseline_media_test_rmse": base_prueba["rmse"],
+        "baseline_media_test_r2": base_prueba["r2"],
 
         "normalizar": bool(
             configuracion.get(
@@ -770,6 +918,8 @@ def entrenar_regresion(
         "reanudado_desde": 0,
         "hiperparametros": {
             clave: metricas[clave]
-            for clave in ("algoritmo", "alpha", "normalizar")
+            for clave in (
+                "algoritmo", "alpha", "normalizar", "caracteristicas"
+            )
         }
     }

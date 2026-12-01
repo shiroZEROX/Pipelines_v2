@@ -12,6 +12,7 @@ from modelos.regresion_lineal import entrenar_regresion
 from modelos.mlp import entrenar_mlp
 from modelos.cnn import entrenar_cnn
 from trabajadores import historial
+from servidor_cliente.huella_datos import verificar_version
 
 
 # =========================================================
@@ -176,6 +177,9 @@ def ejecutar_trabajo(asignacion, stub, node_id):
 
         version_datos = asignacion.version_datos
         semilla = asignacion.semilla
+
+        # No entrenar con datos distintos a los que fijaron el job_id.
+        verificar_version(version_datos)
 
         # -------------------------------------------------
         # CALLBACK DE PROGRESO

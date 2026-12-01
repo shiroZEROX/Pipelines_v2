@@ -5,6 +5,8 @@ import threading
 import uuid
 from copy import deepcopy
 
+from servidor_cliente.huella_datos import etiquetar_version
+
 
 class GestorTrabajos:
 
@@ -26,6 +28,10 @@ class GestorTrabajos:
         semilla,
         lote_id=""
     ):
+
+        # El job_id depende del contenido de los datos, no solo de la
+        # etiqueta: si cambia el CSV, el trabajo es otro.
+        version_datos = etiquetar_version(version_datos)
 
         contenido = {
             "tipo_modelo": tipo_modelo,

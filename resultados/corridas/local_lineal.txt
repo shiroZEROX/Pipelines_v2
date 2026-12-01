@@ -1,0 +1,13 @@
+VALIDACION                                                 MAE     RMSE       R2
+baseline: predecir la media de train                    72.76   116.11  -0.0428
+ANTES  csv v1 (visibilidad=0), ridge a=1, basicas      105.45   144.52  -0.6155
+csv v2 (visibilidad real), ridge a=1, basicas          101.53   141.97  -0.5589
+DESPUES csv v2, RidgeCV, geometricas                    21.44    44.21   0.8488
+csv v2, ElasticNetCV, geometricas                       21.43    44.20   0.8489
+PRUEBA                                                 MAE     RMSE       R2
+baseline: predecir la media de train                    80.44   152.46  -0.0212
+ANTES  csv v1 (visibilidad=0), ridge a=1, basicas      109.58   193.43  -0.6437
+csv v2 (visibilidad real), ridge a=1, basicas          114.77   196.04  -0.6883
+DESPUES csv v2, RidgeCV, geometricas                    21.33    58.04   0.8520
+csv v2, ElasticNetCV, geometricas                       21.32    58.00   0.8522
+alpha elegido: {'ANTES  csv v': 1.0, 'csv v2 (visi': 1.0, 'DESPUES csv ': 562.3413, 'csv v2, Elas': 0.0853}
