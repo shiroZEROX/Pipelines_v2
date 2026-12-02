@@ -9,8 +9,16 @@ from itertools import product
 
 GRID_REGRESION_LINEAL = {
     "algoritmo": ["ridge", "lasso"],
-    "alpha": [0.01, 0.1, 1.0, 10.0],
-    "caracteristicas": ["basicas", "geometricas"]
+    "alpha": [0.01, 0.1, 1.0, 10.0]
+}
+
+# Lo que va fijo en la configuracion de cada modelo del conjunto de
+# referencia. Las caracteristicas geometricas salieron mejor, y asi la
+# lineal queda en 8 trabajos y el total en 34 como pide el documento.
+BASE_REFERENCIA = {
+    "REGRESION_LINEAL": {"caracteristicas": "geometricas"},
+    "MLP": {},
+    "CNN": {}
 }
 
 GRID_MLP = {
@@ -201,10 +209,13 @@ def crear_conjunto_referencia(
 
         espacio = obtener_grid_referencia(modelo)
 
+        base_modelo = dict(configuracion_base)
+        base_modelo.update(BASE_REFERENCIA[modelo])
+
         trabajos_modelo = crear_trabajos_grid(
             tipo_modelo=modelo,
             espacio_busqueda=espacio,
-            configuracion_base=configuracion_base,
+            configuracion_base=base_modelo,
             version_datos=version_datos,
             semilla=semilla
         )
