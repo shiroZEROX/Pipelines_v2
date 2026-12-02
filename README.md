@@ -111,6 +111,21 @@ python resultados/medir.py --solo-reporte       # solo rehacer el reporte
 
 Corre los 34 trabajos sin el sistema (T_base) y luego con 1, 2 y 4 nodos contando el arranque de los contenedores. Antes de cada corrida borra `runs/` y los checkpoints para que nada salga de lo guardado. Si se corta, se vuelve a correr y sigue donde iba. El reporte queda en `resultados/medicion/reporte_medicion.md` con promedio, desviacion, % de reduccion y la comparacion de metricas contra la base.
 
+## Bitacora de experimentos
+
+```bash
+docker compose up -d --scale trabajador=4 servidor trabajador dashboard
+docker compose run --rm -v ./runs:/workspace/runs -v ./datos/procesados:/workspace/datos/procesados:ro cliente python3 resultados/bitacora.py v1 42
+```
+
+Manda por el sistema el conjunto de referencia (34 trabajos) y los 3 experimentos propios, espera a que terminen y escribe `resultados/BITACORA.md` con ID y job_id, hipotesis, modelo y datos, configuracion, resultados (validacion, prueba, tiempo y nodo) y conclusion. Los experimentos son:
+
+- **E1:** regresion lineal con variables basicas contra geometricas
+- **E2:** MLP con y sin normalizar las variables
+- **E3:** CNN con y sin aumento de datos y normalizacion de imagenes
+
+Si un trabajo ya existia no se vuelve a entrenar, solo se consulta. Correrlo despues de la medicion, porque `medir.py` borra `runs/` entre corridas.
+
 ## Pruebas para la demo
 
 | Prueba | Comando | Que debe pasar |
