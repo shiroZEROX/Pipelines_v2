@@ -54,3 +54,6 @@ runs/
 
 # Tablas y figuras generadas por resultados/ver_resultados.py
 resultados/comparativa/
+
+# Estado guardado del coordinador (se crea solo al correr)
+resultados/estado_coordinador.json
