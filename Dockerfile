@@ -1,8 +1,6 @@
-# Una sola imagen para servidor y trabajadores
-FROM ubuntu:24.04
-
-# Argumento al sistema operativo para que el GUI no cause problemas
-ARG DEBIAN_FRONTEND=noninteractive
+# Una sola imagen para servidor, trabajadores, cliente y dashboard
+# Python con version exacta (no latest) como pide el proyecto
+FROM python:3.12.8-slim
 
 # Reintentos y timeout más largos para conexiones lentas o inestables
 ENV PIP_DEFAULT_TIMEOUT=100 \
@@ -10,11 +8,6 @@ ENV PIP_DEFAULT_TIMEOUT=100 \
     PIP_NO_CACHE_DIR=1 \
     PIP_BREAK_SYSTEM_PACKAGES=1 \
     PYTHONUNBUFFERED=1
-
-# Se instala Python
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends python3 python3-pip && \
-    rm -rf /var/lib/apt/lists/*
 
 # Se instala gRPC
 RUN pip3 install grpcio==1.76.0 grpcio-tools==1.76.0
@@ -37,6 +30,8 @@ COPY modelos/ ./modelos/
 COPY comunicacion/ ./comunicacion/
 COPY dashboard/ ./dashboard/
 COPY resultados/ver_resultados.py ./resultados/
+COPY resultados/enviar_trabajos.py ./resultados/
+COPY resultados/correr_base.py ./resultados/
 
 # Se crean las carpetas para datos y resultados
 RUN mkdir -p datos/procesados \

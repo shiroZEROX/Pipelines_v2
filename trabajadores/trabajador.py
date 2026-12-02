@@ -2,6 +2,7 @@
 import os
 import sys
 import time
+import random
 import uuid
 import socket
 import json
@@ -44,6 +45,23 @@ INTERVALO_SOLICITUD = 3
 
 TIMEOUT_GRPC = 15
 
+# Reintentos con backoff: se espera 1, 2, 4, 8... seg (maximo 20)
+# mas un poco al azar (jitter) para que no reintenten todos al mismo tiempo
+MAX_INTENTOS = 5
+ESPERA_BASE = 1
+ESPERA_MAXIMA = 20
+
+# Solo se reintenta cuando el error es pasajero
+CODIGOS_REINTENTO = (
+    grpc.StatusCode.UNAVAILABLE,
+    grpc.StatusCode.DEADLINE_EXCEEDED,
+    grpc.StatusCode.RESOURCE_EXHAUSTED
+)
+
+# Archivo que se actualiza con cada heartbeat que llega bien,
+# el healthcheck de docker lo revisa para saber si el nodo esta listo
+ARCHIVO_SALUD = os.environ.get("ARCHIVO_SALUD", "/tmp/trabajador_listo")
+
 
 # Identificador único para distinguir cada nodo
 NODE_ID = os.environ.get(
@@ -60,6 +78,45 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [TRABAJADOR] %(levelname)s: %(message)s"
 )
+
+
+# =========================================================
+# RETRY CON BACKOFF Y JITTER
+# =========================================================
+
+def esperar_backoff(intento):
+
+    espera = min(ESPERA_MAXIMA, ESPERA_BASE * (2 ** intento))
+
+    time.sleep(espera + random.uniform(0, 1))
+
+
+def llamar_con_reintento(metodo, solicitud, nombre):
+
+    # Es seguro repetir la llamada porque el coordinador ya descarta
+    # lo repetido (job_id y token), entonces no se duplica nada.
+
+    for intento in range(MAX_INTENTOS):
+
+        try:
+            return metodo(solicitud, timeout=TIMEOUT_GRPC)
+
+        except grpc.RpcError as error:
+
+            ultimo = intento == MAX_INTENTOS - 1
+
+            if error.code() not in CODIGOS_REINTENTO or ultimo:
+                raise
+
+            logging.warning(
+                "%s fallo (%s), reintento %s de %s",
+                nombre,
+                error.code().name,
+                intento + 1,
+                MAX_INTENTOS - 1
+            )
+
+            esperar_backoff(intento)
 
 
 # =========================================================
@@ -120,6 +177,10 @@ class Trabajador:
             timeout=TIMEOUT_GRPC
         )
 
+        # avisar al healthcheck que el nodo sigue listo
+        if respuesta.aceptado and self.preparado:
+            Path(ARCHIVO_SALUD).touch()
+
         return respuesta.aceptado
 
     # -----------------------------------------------------
@@ -167,7 +228,11 @@ class Trabajador:
 
         try:
 
-            aceptado = self.enviar_heartbeat()
+            aceptado = llamar_con_reintento(
+                lambda solicitud, timeout: self.enviar_heartbeat(),
+                None,
+                "Registro"
+            )
 
             if not aceptado:
                 raise RuntimeError(
@@ -198,9 +263,10 @@ class Trabajador:
             node_id=self.node_id
         )
 
-        respuesta = self.stub.SolicitarTrabajo(
+        respuesta = llamar_con_reintento(
+            self.stub.SolicitarTrabajo,
             solicitud,
-            timeout=TIMEOUT_GRPC
+            "SolicitarTrabajo"
         )
 
         if not respuesta.disponible:
@@ -338,9 +404,12 @@ class Trabajador:
 
         try:
 
-            respuesta = self.stub.FinalizarTrabajo(
+            # si se pierde este resultado se tendria que volver a
+            # entrenar, por eso se reintenta
+            respuesta = llamar_con_reintento(
+                self.stub.FinalizarTrabajo,
                 solicitud,
-                timeout=TIMEOUT_GRPC
+                "FinalizarTrabajo"
             )
 
             if respuesta.aceptado:
@@ -439,6 +508,11 @@ class Trabajador:
         self.preparado = False
 
         try:
+            Path(ARCHIVO_SALUD).unlink()
+        except OSError:
+            pass
+
+        try:
 
             self.enviar_heartbeat()
 
@@ -473,9 +547,27 @@ def iniciar_trabajador():
             DIRECCION_COORDINADOR
         ) as canal:
 
-            grpc.channel_ready_future(canal).result(
-                timeout=10
-            )
+            # si el coordinador todavia no arranca se sigue intentando
+            # esperando cada vez un poco mas
+            intento = 0
+
+            while True:
+
+                try:
+                    grpc.channel_ready_future(canal).result(
+                        timeout=10
+                    )
+                    break
+
+                except grpc.FutureTimeoutError:
+
+                    logging.warning(
+                        "El coordinador no contesta, se vuelve a intentar."
+                    )
+
+                    esperar_backoff(min(intento, 4))
+
+                    intento += 1
 
             stub = pb2_grpc.ServicioEntrenamientoStub(
                 canal

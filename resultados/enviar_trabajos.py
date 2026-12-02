@@ -23,7 +23,7 @@ import grpc
 
 from servidor_cliente import cliente as c
 from servidor_cliente.planificador import (
-    GRID_REGRESION_LINEAL, GRID_MLP, GRID_CNN
+    GRID_REGRESION_LINEAL, GRID_MLP, GRID_CNN, BASE_REFERENCIA
 )
 
 ESTADOS_FINALES = ("TERMINADO", "FALLIDO")
@@ -106,20 +106,20 @@ def enviar_referencia(argv):
     stub = conectar()
 
     grids = (
-        (1, "lineal", GRID_REGRESION_LINEAL),
-        (2, "mlp", GRID_MLP),
-        (3, "cnn", GRID_CNN),
+        (1, "lineal", GRID_REGRESION_LINEAL, BASE_REFERENCIA["REGRESION_LINEAL"]),
+        (2, "mlp", GRID_MLP, BASE_REFERENCIA["MLP"]),
+        (3, "cnn", GRID_CNN, BASE_REFERENCIA["CNN"]),
     )
 
     nombres = {}
     total = 0
 
-    for tipo, nombre, espacio in grids:
+    for tipo, nombre, espacio, base in grids:
 
         r = stub.EnviarGridSearch(c.crear_solicitud("EnviarGridSearch", {
             "tipo_modelo": tipo,
             "espacio_busqueda_json": json.dumps(espacio),
-            "configuracion_base_json": "{}",
+            "configuracion_base_json": json.dumps(base),
             "version_datos": etiqueta,
             "semilla": semilla
         }))

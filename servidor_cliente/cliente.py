@@ -17,7 +17,8 @@ import entrenamiento_pb2_grpc as pb2_grpc
 from servidor_cliente.planificador import (
     GRID_REGRESION_LINEAL,
     GRID_MLP,
-    GRID_CNN
+    GRID_CNN,
+    BASE_REFERENCIA
 )
 
 
@@ -138,6 +139,10 @@ def enviar_grid_search(stub):
 
     espacio = grids[tipo]
 
+    base = BASE_REFERENCIA[
+        ["REGRESION_LINEAL", "MLP", "CNN"][tipo - 1]
+    ]
+
     version_datos = input("Versión de los datos: ")
     semilla = int(input("Semilla: "))
 
@@ -146,7 +151,7 @@ def enviar_grid_search(stub):
         {
             "tipo_modelo": tipo,
             "espacio_busqueda_json": json.dumps(espacio),
-            "configuracion_base_json": "{}",
+            "configuracion_base_json": json.dumps(base),
             "version_datos": version_datos,
             "semilla": semilla
         }

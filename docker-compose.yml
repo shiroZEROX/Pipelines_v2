@@ -5,11 +5,32 @@ services:
     container_name: servidor
     hostname: coordinador
     command: ["python3", "-m", "servidor_cliente.servidor"]
+    environment:
+      # seg sin heartbeat para dar un nodo por caido
+      - TIMEOUT_NODO=30
+      # plazo maximo por trabajo segun el modelo (seg), para la demo
+      # del nodo lento se pueden bajar
+      - PLAZO_LINEAL=300
+      - PLAZO_MLP=1200
+      - PLAZO_CNN=3600
     ports:
       - "50051:50051"
     volumes:
       - ./datos/procesados:/workspace/datos/procesados:ro
+      # aqui tambien se guarda estado_coordinador.json (la cola en disco)
       - ./resultados:/workspace/resultados
+    # sano = ya acepta conexiones gRPC
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import grpc; grpc.channel_ready_future(grpc.insecure_channel('localhost:50051')).result(timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: 1G
     networks:
       - grpc-net
 
@@ -19,12 +40,29 @@ services:
     command: ["python3", "-m", "trabajadores.trabajador"]
     environment:
       - DIRECCION_COORDINADOR=servidor:50051
+      # que torch use solo los cpus que le tocan a este contenedor
+      - OMP_NUM_THREADS=2
     depends_on:
-      - servidor
+      servidor:
+        condition: service_healthy
+    restart: on-failure
     volumes:
       - ./datos/procesados:/workspace/datos/procesados:ro
       - ./resultados:/workspace/resultados
       - ./runs:/workspace/runs
+    # sano = su ultimo heartbeat al coordinador fue hace menos de 15 seg
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import os,sys,time; sys.exit(0 if time.time() - os.path.getmtime('/tmp/trabajador_listo') < 15 else 1)"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 15s
+    # limites para que una cnn no tire al nodo, ajustar segun la compu
+    deploy:
+      resources:
+        limits:
+          cpus: "2"
+          memory: 2G
     networks:
       - grpc-net
 
@@ -35,7 +73,8 @@ services:
     environment:
       - SERVIDOR_COORDINADOR=servidor:50051
     depends_on:
-      - servidor
+      servidor:
+        condition: service_healthy
     volumes:
       - ./resultados:/workspace/resultados
     networks:
@@ -57,6 +96,26 @@ services:
         limits:
           cpus: "0.5"
           memory: 256M
+    networks:
+      - grpc-net
+
+  # corrida sin el sistema para sacar T_base (solo con --profile medir)
+  base:
+    build: .
+    image: proyecto_pipelines_img
+    profiles: ["medir"]
+    command: ["python3", "resultados/correr_base.py"]
+    environment:
+      - OMP_NUM_THREADS=2
+    volumes:
+      - ./datos/procesados:/workspace/datos/procesados:ro
+      - ./resultados:/workspace/resultados
+    # mismos limites que un trabajador para que sea justo
+    deploy:
+      resources:
+        limits:
+          cpus: "2"
+          memory: 2G
     networks:
       - grpc-net
 
