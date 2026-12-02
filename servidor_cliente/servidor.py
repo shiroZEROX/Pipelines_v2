@@ -35,6 +35,13 @@ PUERTO = int(os.environ.get("PUERTO_COORDINADOR", "50051"))
 
 MAX_TRABAJADORES_GRPC = 32
 
+# Un trabajador sin heartbeat durante este tiempo se considera caído y
+# su trabajo vuelve a la cola (el entrenamiento se reanuda desde su
+# checkpoint). Los trabajadores envian heartbeat cada 5 s.
+TIMEOUT_NODO = 30
+
+INTERVALO_VIGILANCIA = 5
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [COORDINADOR] %(levelname)s: %(message)s"
@@ -83,6 +90,60 @@ def crear_servicio(gestor):
 
             self.nodos = {}
             self.lock_nodos = threading.RLock()
+
+            threading.Thread(
+                target=self.vigilar_nodos,
+                name="vigilante-nodos",
+                daemon=True
+            ).start()
+
+        # -------------------------------------------------
+        # REASIGNAR TRABAJOS DE NODOS CAIDOS
+        # -------------------------------------------------
+
+        def vigilar_nodos(self):
+
+            while True:
+
+                time.sleep(INTERVALO_VIGILANCIA)
+
+                try:
+                    self.reasignar_trabajos_huerfanos()
+                except Exception:
+                    logging.exception(
+                        "Error al vigilar los trabajadores."
+                    )
+
+        def reasignar_trabajos_huerfanos(self):
+
+            ahora = time.time()
+
+            for trabajo in gestor.listar_trabajos():
+
+                if trabajo["estado"] != "EJECUTANDO":
+                    continue
+
+                with self.lock_nodos:
+                    nodo = self.nodos.get(trabajo["nodo_asignado"])
+
+                if (
+                    nodo is not None
+                    and ahora - nodo["ultimo_heartbeat"] <= TIMEOUT_NODO
+                ):
+                    continue
+
+                if gestor.reasignar_trabajo(
+                    trabajo["job_id"],
+                    f"El nodo {trabajo['nodo_asignado']} dejó de "
+                    "responder."
+                ):
+
+                    logging.warning(
+                        "Trabajo %s reasignado: el nodo %s dejó de "
+                        "enviar heartbeat.",
+                        trabajo["job_id"],
+                        trabajo["nodo_asignado"]
+                    )
 
         # -------------------------------------------------
         # RECIBIR ENTRENAMIENTO INDIVIDUAL

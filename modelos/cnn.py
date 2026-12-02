@@ -120,6 +120,97 @@ class RedCNN(nn.Module):
 
 
 # =========================================================
+# BACKBONE EFFICIENTNET
+# =========================================================
+
+BACKBONES_EFFICIENTNET = {
+    "efficientnet_b0": "EfficientNet_B0_Weights",
+    "efficientnet_b1": "EfficientNet_B1_Weights",
+    "efficientnet_b2": "EfficientNet_B2_Weights"
+}
+
+
+def crear_efficientnet(
+    nombre,
+    canales,
+    numero_clases,
+    preentrenado=False
+):
+    """
+    EfficientNet de torchvision con la cabeza reemplazada por
+    `numero_clases`. Con `preentrenado=True` descarga los pesos de
+    ImageNet (requiere red); por defecto se entrena desde cero.
+    """
+
+    import torchvision.models as modelos_tv
+
+    pesos = None
+
+    if preentrenado:
+
+        pesos = getattr(
+            modelos_tv,
+            BACKBONES_EFFICIENTNET[nombre]
+        ).IMAGENET1K_V1
+
+    red = getattr(modelos_tv, nombre)(weights=pesos)
+
+    # Si las imágenes no son RGB, cambiar la primera convolución.
+    if canales != 3:
+
+        conv = red.features[0][0]
+
+        red.features[0][0] = nn.Conv2d(
+            canales,
+            conv.out_channels,
+            kernel_size=conv.kernel_size,
+            stride=conv.stride,
+            padding=conv.padding,
+            bias=False
+        )
+
+    entradas = red.classifier[1].in_features
+
+    red.classifier[1] = nn.Linear(
+        entradas,
+        numero_clases
+    )
+
+    return red
+
+
+def crear_modelo(
+    backbone,
+    canales,
+    filtros,
+    numero_clases,
+    preentrenado=False
+):
+
+    if backbone == "simple":
+
+        return RedCNN(
+            canales,
+            filtros,
+            numero_clases
+        )
+
+    if backbone in BACKBONES_EFFICIENTNET:
+
+        return crear_efficientnet(
+            backbone,
+            canales,
+            numero_clases,
+            preentrenado
+        )
+
+    raise ValueError(
+        f"Backbone no soportado: {backbone}. Opciones: "
+        f"simple, {', '.join(BACKBONES_EFFICIENTNET)}."
+    )
+
+
+# =========================================================
 # GENERAR IDENTIFICADOR DEL MODELO
 # =========================================================
 
@@ -277,21 +368,27 @@ def preparar_imagenes(imagenes, tamano_imagen):
 
         imagenes = imagenes / 255.0
 
-    tensor_imagenes = torch.tensor(
+    # Se conserva la resolución original: el cambio al tamaño de la
+    # configuración se hace por lote (ver `redimensionar`), porque a
+    # 224 px todo el dataset en float32 ocupa varios GB.
+
+    return torch.tensor(
         imagenes,
         dtype=torch.float32
     )
 
-    # Cambiar al tamaño solicitado por la configuración.
 
-    tensor_imagenes = F.interpolate(
-        tensor_imagenes,
+def redimensionar(lote, tamano_imagen):
+
+    if lote.shape[-1] == tamano_imagen and lote.shape[-2] == tamano_imagen:
+        return lote
+
+    return F.interpolate(
+        lote,
         size=(tamano_imagen, tamano_imagen),
         mode="bilinear",
         align_corners=False
     )
-
-    return tensor_imagenes
 
 
 # =========================================================
@@ -395,31 +492,56 @@ def aumentar_lote(imagenes, generador, desplazamiento=4):
 # EVALUAR MODELO
 # =========================================================
 
-def evaluar_modelo(modelo, imagenes, etiquetas):
+def evaluar_modelo(
+    modelo,
+    imagenes,
+    etiquetas,
+    numero_clases,
+    transformar=None,
+    tamano_lote=64
+):
+    """
+    Evalúa por lotes (con EfficientNet a 224 px un solo lote con todo el
+    conjunto no cabe en memoria). `transformar` redimensiona y normaliza
+    cada lote.
+    """
 
     modelo.eval()
 
+    suma_perdida = 0.0
+
+    predicciones = []
+
     with torch.no_grad():
 
-        salidas = modelo(
-            imagenes.to(DISPOSITIVO)
-        )
+        for inicio in range(0, len(imagenes), tamano_lote):
 
-        perdida = float(
-            F.cross_entropy(
-                salidas,
-                etiquetas.to(DISPOSITIVO)
-            ).item()
-        )
+            lote = imagenes[inicio:inicio + tamano_lote]
 
-        predicciones = torch.argmax(
-            salidas,
-            dim=1
-        )
+            if transformar is not None:
+                lote = transformar(lote)
+
+            salidas = modelo(
+                lote.to(DISPOSITIVO)
+            )
+
+            suma_perdida += float(
+                F.cross_entropy(
+                    salidas,
+                    etiquetas[inicio:inicio + tamano_lote].to(DISPOSITIVO),
+                    reduction="sum"
+                ).item()
+            )
+
+            predicciones.append(
+                torch.argmax(salidas, dim=1).cpu()
+            )
+
+    perdida = suma_perdida / len(imagenes)
 
     valores_reales = etiquetas.cpu().numpy()
 
-    valores_predichos = predicciones.cpu().numpy()
+    valores_predichos = torch.cat(predicciones).numpy()
 
     exactitud = float(
         accuracy_score(
@@ -431,7 +553,7 @@ def evaluar_modelo(modelo, imagenes, etiquetas):
     matriz = confusion_matrix(
         valores_reales,
         valores_predichos,
-        labels=list(range(modelo.fc.out_features))
+        labels=list(range(numero_clases))
     )
 
     return {
@@ -580,6 +702,22 @@ def entrenar_cnn(
             32
         )
     )
+
+    # "simple" conserva la red original; "efficientnet_b0/b1/b2" usa
+    # ese backbone (en ese caso `filtros` no se usa).
+    backbone = str(
+        configuracion.get("backbone", "simple")
+    ).strip().lower()
+
+    preentrenado = bool(
+        configuracion.get("preentrenado", False)
+    )
+
+    if backbone != "simple" and backbone not in BACKBONES_EFFICIENTNET:
+
+        raise ValueError(
+            f"Backbone no soportado: {backbone}."
+        )
 
     if filtros <= 0:
 
@@ -748,11 +886,32 @@ def entrenar_cnn(
     # Media y desviación por canal, solo con entrenamiento.
     if normalizar_imagenes:
 
-        media_canal = X_train.mean(dim=(0, 2, 3), keepdim=True)
+        # Por bloques y en float64 para no materializar el train
+        # completo al tamaño pedido.
+        canales_x = X_train.shape[1]
+        suma = torch.zeros(canales_x, dtype=torch.float64)
+        suma_cuad = torch.zeros(canales_x, dtype=torch.float64)
+        n_pix = 0
 
-        desv_canal = X_train.std(
-            dim=(0, 2, 3),
-            keepdim=True
+        for inicio in range(0, len(X_train), 256):
+
+            bloque = redimensionar(
+                X_train[inicio:inicio + 256],
+                tamano_imagen
+            ).double()
+
+            suma += bloque.sum(dim=(0, 2, 3))
+            suma_cuad += (bloque ** 2).sum(dim=(0, 2, 3))
+            n_pix += bloque.shape[0] * bloque.shape[2] * bloque.shape[3]
+
+        media64 = suma / n_pix
+
+        var64 = (suma_cuad - n_pix * media64 ** 2) / max(n_pix - 1, 1)
+
+        media_canal = media64.float().view(1, -1, 1, 1)
+
+        desv_canal = var64.clamp_min(0).sqrt().float().view(
+            1, -1, 1, 1
         ).clamp_min(1e-6)
 
     else:
@@ -763,8 +922,10 @@ def entrenar_cnn(
     def normalizar(lote):
         return (lote - media_canal) / desv_canal
 
-    X_val = normalizar(X_val)
-    X_test = normalizar(X_test)
+    def preparar_lote(lote):
+        return normalizar(
+            redimensionar(lote, tamano_imagen)
+        )
 
     # -----------------------------------------------------
     # 8. CREAR DATASET Y CARGADOR
@@ -779,12 +940,20 @@ def entrenar_cnn(
         y_train
     )
 
+    # Un último lote de una sola imagen rompe BatchNorm en entrenamiento
+    # (EfficientNet). Solo en ese caso se descarta, para no alterar el
+    # resto de configuraciones.
+    descartar_ultimo = (
+        batch_size > 1 and len(dataset) % batch_size == 1
+    )
+
     cargador = DataLoader(
         dataset,
         batch_size=batch_size,
         shuffle=True,
         num_workers=0,
-        generator=generador
+        generator=generador,
+        drop_last=descartar_ultimo
     )
 
     # -----------------------------------------------------
@@ -793,10 +962,12 @@ def entrenar_cnn(
 
     canales = X_train.shape[1]
 
-    modelo = RedCNN(
+    modelo = crear_modelo(
+        backbone,
         canales,
         filtros,
-        len(clases)
+        len(clases),
+        preentrenado
     ).to(DISPOSITIVO)
 
     criterio = nn.CrossEntropyLoss()
@@ -907,6 +1078,11 @@ def entrenar_cnn(
 
         for imagenes_lote, etiquetas_lote in cargador:
 
+            imagenes_lote = redimensionar(
+                imagenes_lote,
+                tamano_imagen
+            )
+
             if aumento:
                 imagenes_lote = aumentar_lote(
                     imagenes_lote,
@@ -962,7 +1138,9 @@ def entrenar_cnn(
         metricas_epoca = evaluar_modelo(
             modelo,
             X_val,
-            y_val
+            y_val,
+            len(clases),
+            preparar_lote
         )
 
         historial.append({
@@ -1043,7 +1221,9 @@ def entrenar_cnn(
     metricas_validacion = evaluar_modelo(
         modelo,
         X_val,
-        y_val
+        y_val,
+        len(clases),
+        preparar_lote
     )
 
     # -----------------------------------------------------
@@ -1053,7 +1233,9 @@ def entrenar_cnn(
     metricas_prueba = evaluar_modelo(
         modelo,
         X_test,
-        y_test
+        y_test,
+        len(clases),
+        preparar_lote
     )
 
     # -----------------------------------------------------
@@ -1074,6 +1256,8 @@ def entrenar_cnn(
         "canales": canales,
 
         "filtros": filtros,
+
+        "backbone": backbone,
 
         "numero_clases": len(clases),
 
@@ -1103,6 +1287,10 @@ def entrenar_cnn(
     metricas = {
 
         "modelo": "CNN",
+
+        "backbone": backbone,
+
+        "preentrenado": preentrenado,
 
         "filtros": filtros,
 
@@ -1176,6 +1364,8 @@ def entrenar_cnn(
         "hiperparametros": {
             clave: metricas[clave]
             for clave in (
+                "backbone",
+                "preentrenado",
                 "filtros",
                 "tasa_aprendizaje",
                 "tamano_imagen",
