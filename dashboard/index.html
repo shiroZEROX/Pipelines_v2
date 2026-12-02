@@ -49,6 +49,14 @@
   }
   .contador .numero { font-size: 28px; font-weight: 600; }
   .contador .nombre { color: var(--suave); font-size: 13px; }
+  .grafica {
+    background: var(--tarjeta); border: 1px solid var(--linea);
+    border-radius: 8px; padding: 12px 16px 8px;
+  }
+  .grafica svg { width: 100%; height: 150px; display: block; }
+  .leyenda { font-size: 12px; color: var(--suave); margin-bottom: 4px; }
+  .leyenda span { display: inline-block; width: 10px; height: 3px; margin: 0 6px 3px 12px; vertical-align: middle; }
+  .leyenda span:first-child { margin-left: 0; }
   .nodos { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
   .nodo {
     background: var(--tarjeta); border: 1px solid var(--linea);
@@ -103,6 +111,12 @@
     <div class="contador"><div class="numero" id="cReasignados">0</div><div class="nombre">Reasignados</div></div>
   </div>
 
+  <h2>Avance en los ultimos 5 minutos</h2>
+  <div class="grafica">
+    <div class="leyenda"><span style="background: var(--verde)"></span>terminados<span style="background: var(--azul)"></span>corriendo</div>
+    <svg id="grafica"></svg>
+  </div>
+
   <h2>Nodos</h2>
   <div class="nodos" id="nodos"><div class="vacio">Sin nodos todavia</div></div>
 
@@ -137,6 +151,36 @@
     return (valor === null || valor === undefined) ? "-" : Number(valor).toFixed(decimales);
   }
 
+  // historial para la grafica, se guarda en el navegador (1 punto por segundo)
+  const historial = [];
+  const MAX_PUNTOS = 300;
+
+  function dibujarGrafica() {
+    const svg = document.getElementById("grafica");
+    // se usa el ancho real para que las letras no se estiren
+    const ancho = svg.clientWidth || 800, alto = 150, izq = 36, abajo = 20, arriba = 10;
+    svg.setAttribute("viewBox", `0 0 ${ancho} ${alto}`);
+    if (historial.length < 2) {
+      svg.innerHTML = `<text x="${ancho / 2}" y="${alto / 2}" text-anchor="middle" fill="#6b7785" font-size="13">esperando datos...</text>`;
+      return;
+    }
+    const maximo = Math.max(1, ...historial.map(p => Math.max(p.terminados, p.corriendo)));
+    const x = i => izq + (i / (MAX_PUNTOS - 1)) * (ancho - izq - 8);
+    const y = v => alto - abajo - (v / maximo) * (alto - abajo - arriba);
+    // los puntos se pegan a la derecha, el mas nuevo siempre al final
+    const inicio = MAX_PUNTOS - historial.length;
+    const linea = campo => historial.map((p, i) => `${x(inicio + i).toFixed(1)},${y(p[campo]).toFixed(1)}`).join(" ");
+    svg.innerHTML = `
+      <line x1="${izq}" y1="${y(0)}" x2="${ancho - 8}" y2="${y(0)}" stroke="#e1e4e8"/>
+      <line x1="${izq}" y1="${y(maximo)}" x2="${ancho - 8}" y2="${y(maximo)}" stroke="#e1e4e8" stroke-dasharray="4 4"/>
+      <text x="${izq - 6}" y="${y(0) + 4}" text-anchor="end" fill="#6b7785" font-size="11">0</text>
+      <text x="${izq - 6}" y="${y(maximo) + 4}" text-anchor="end" fill="#6b7785" font-size="11">${maximo}</text>
+      <text x="${izq}" y="${alto - 4}" fill="#6b7785" font-size="11">hace 5 min</text>
+      <text x="${ancho - 8}" y="${alto - 4}" text-anchor="end" fill="#6b7785" font-size="11">ahora</text>
+      <polyline points="${linea("corriendo")}" fill="none" stroke="#2f6fdf" stroke-width="2"/>
+      <polyline points="${linea("terminados")}" fill="none" stroke="#1f9d55" stroke-width="2"/>`;
+  }
+
   function pintar(datos) {
     const conexion = document.getElementById("conexion");
     const foto = datos.foto;
@@ -153,6 +197,10 @@
     if (!foto) return;
 
     const c = foto.conteo;
+
+    historial.push({ terminados: c.TERMINADO, corriendo: c.EJECUTANDO });
+    if (historial.length > MAX_PUNTOS) historial.shift();
+    dibujarGrafica();
     document.getElementById("cPendientes").textContent = c.PENDIENTE + c.REASIGNADO;
     document.getElementById("cCorriendo").textContent = c.EJECUTANDO;
     document.getElementById("cTerminados").textContent = c.TERMINADO;
