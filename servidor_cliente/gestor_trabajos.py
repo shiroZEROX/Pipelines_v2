@@ -1,25 +1,36 @@
 import hashlib
 import json
+import logging
+import os
 import queue
+import tempfile
 import threading
+import time
 import uuid
 from collections import deque
 from copy import deepcopy
 from datetime import datetime
+from pathlib import Path
 
 from servidor_cliente.huella_datos import etiquetar_version
 
 
 class GestorTrabajos:
 
-    def __init__(self):
+    def __init__(self, ruta_estado=None):
         self.cola = queue.Queue()
         self.trabajos = {}
         self.lotes = {}
         self.lock = threading.RLock()
 
-        # ultimos eventos para el dashboard
+        # ultimos eventos para el dashboard (no se guardan en disco)
         self.eventos = deque(maxlen=40)
+
+        # archivo donde se guarda la cola y los estados, para que si
+        # el coordinador se cae no se pierda lo que estaba pendiente
+        self.ruta_estado = Path(ruta_estado) if ruta_estado else None
+
+        self.cargar_estado()
 
     # -------------------------------------------------
     # EVENTOS (para el dashboard)
@@ -35,6 +46,77 @@ class GestorTrabajos:
 
         with self.lock:
             return list(self.eventos)
+
+    # -------------------------------------------------
+    # GUARDAR Y CARGAR EL ESTADO EN DISCO
+    # -------------------------------------------------
+
+    def guardar_estado(self):
+
+        if self.ruta_estado is None:
+            return
+
+        with self.lock:
+            contenido = json.dumps(
+                {"trabajos": self.trabajos, "lotes": self.lotes},
+                ensure_ascii=False
+            )
+
+        # se escribe en un temporal y luego se renombra, asi nunca
+        # queda un archivo a medias si se cae justo al guardar
+        self.ruta_estado.parent.mkdir(parents=True, exist_ok=True)
+
+        descriptor, temporal = tempfile.mkstemp(
+            dir=self.ruta_estado.parent,
+            prefix="estado_",
+            suffix=".tmp"
+        )
+
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as archivo:
+                archivo.write(contenido)
+            os.replace(temporal, self.ruta_estado)
+        except OSError:
+            logging.exception("No se pudo guardar el estado del coordinador.")
+            if os.path.exists(temporal):
+                os.remove(temporal)
+
+    def cargar_estado(self):
+
+        if self.ruta_estado is None or not self.ruta_estado.exists():
+            return
+
+        try:
+            datos = json.loads(self.ruta_estado.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            logging.exception("No se pudo leer el estado guardado.")
+            return
+
+        self.trabajos = datos.get("trabajos", {})
+        self.lotes = datos.get("lotes", {})
+
+        # los que no habian empezado regresan a la cola, los que se
+        # estaban ejecutando se quedan asi y el vigilante los reasigna
+        # si su nodo ya no manda heartbeat
+        en_cola = 0
+
+        for job_id, trabajo in self.trabajos.items():
+            trabajo.setdefault("hora_asignacion", 0.0)
+            trabajo.setdefault("reasignaciones", 0)
+            if trabajo["estado"] in ("PENDIENTE", "REASIGNADO"):
+                self.cola.put(job_id)
+                en_cola += 1
+
+        logging.info(
+            "Estado recuperado: %s trabajos, %s regresan a la cola.",
+            len(self.trabajos),
+            en_cola
+        )
+
+        self.registrar_evento(
+            f"coordinador recuperado: {len(self.trabajos)} trabajos, "
+            f"{en_cola} en cola"
+        )
 
     # -------------------------------------------------
     # CREAR UN TRABAJO
@@ -87,6 +169,7 @@ class GestorTrabajos:
                 "nodo_asignado": "",
                 "token_asignacion": "",
                 "version_asignacion": 0,
+                "hora_asignacion": 0.0,
                 "reasignaciones": 0,
                 "metricas": {},
                 "ruta_modelo": "",
@@ -99,6 +182,8 @@ class GestorTrabajos:
             self.trabajos[job_id] = trabajo
 
             self.cola.put(job_id)
+
+            self.guardar_estado()
 
             return job_id, False
 
@@ -132,6 +217,8 @@ class GestorTrabajos:
 
                 if job_id not in self.lotes[lote_id]["job_ids"]:
                     self.lotes[lote_id]["job_ids"].append(job_id)
+
+            self.guardar_estado()
 
         return lote_id, job_ids
 
@@ -196,9 +283,14 @@ class GestorTrabajos:
                 trabajo["version_asignacion"] += 1
                 trabajo["token_asignacion"] = str(uuid.uuid4())
 
+                # se guarda cuando se asigno para checar el plazo
+                trabajo["hora_asignacion"] = time.time()
+
                 self.registrar_evento(
                     f"{trabajo['tipo_modelo']} {job_id[:8]} -> {node_id}"
                 )
+
+                self.guardar_estado()
 
                 return deepcopy(trabajo)
 
@@ -287,12 +379,16 @@ class GestorTrabajos:
 
                 self.registrar_evento(f"terminado {job_id[:8]} en {node_id}")
 
+                self.guardar_estado()
+
                 return True, "Trabajo terminado correctamente."
 
             trabajo["estado"] = "FALLIDO"
             trabajo["mensaje_error"] = mensaje_error
 
             self.registrar_evento(f"fallo {job_id[:8]} en {node_id}")
+
+            self.guardar_estado()
 
             return True, "El trabajo terminó con errores."
 
@@ -315,12 +411,15 @@ class GestorTrabajos:
             trabajo["estado"] = "REASIGNADO"
             trabajo["nodo_asignado"] = ""
             trabajo["token_asignacion"] = ""
+            trabajo["hora_asignacion"] = 0.0
             trabajo["reasignaciones"] = trabajo.get("reasignaciones", 0) + 1
             trabajo["mensaje_error"] = motivo
 
             self.cola.put(job_id)
 
             self.registrar_evento(f"reasignado {job_id[:8]}: {motivo}")
+
+            self.guardar_estado()
 
             return True
 

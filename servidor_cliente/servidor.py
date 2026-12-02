@@ -38,9 +38,24 @@ MAX_TRABAJADORES_GRPC = 32
 # Un trabajador sin heartbeat durante este tiempo se considera caído y
 # su trabajo vuelve a la cola (el entrenamiento se reanuda desde su
 # checkpoint). Los trabajadores envian heartbeat cada 5 s.
-TIMEOUT_NODO = 30
+TIMEOUT_NODO = float(os.environ.get("TIMEOUT_NODO", "30"))
 
 INTERVALO_VIGILANCIA = 5
+
+# Tiempo maximo que puede tardar un trabajo segun su modelo (en seg).
+# Si se pasa, el nodo esta muy lento y el trabajo se manda a otro.
+# La cnn es la que mas tarda, por eso tiene mas tiempo.
+PLAZOS_MODELO = {
+    "REGRESION_LINEAL": float(os.environ.get("PLAZO_LINEAL", "300")),
+    "MLP": float(os.environ.get("PLAZO_MLP", "1200")),
+    "CNN": float(os.environ.get("PLAZO_CNN", "3600"))
+}
+
+# Aqui se guarda la cola y el estado de los trabajos
+RUTA_ESTADO = os.environ.get(
+    "RUTA_ESTADO",
+    str(RAIZ_PROYECTO / "resultados" / "estado_coordinador.json")
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -91,6 +106,10 @@ def crear_servicio(gestor):
             self.nodos = {}
             self.lock_nodos = threading.RLock()
 
+            # para darle tiempo a los nodos de volver a mandar
+            # heartbeat si el coordinador se reinicio
+            self.hora_inicio = time.time()
+
             threading.Thread(
                 target=self.vigilar_nodos,
                 name="vigilante-nodos",
@@ -126,23 +145,46 @@ def crear_servicio(gestor):
                 with self.lock_nodos:
                     nodo = self.nodos.get(trabajo["nodo_asignado"])
 
+                # recien reiniciado el coordinador todavia no conoce a
+                # los nodos, se espera a que manden su heartbeat
+                if (
+                    nodo is None
+                    and ahora - self.hora_inicio <= TIMEOUT_NODO
+                ):
+                    continue
+
                 if (
                     nodo is not None
                     and ahora - nodo["ultimo_heartbeat"] <= TIMEOUT_NODO
                 ):
-                    continue
 
-                if gestor.reasignar_trabajo(
-                    trabajo["job_id"],
-                    f"El nodo {trabajo['nodo_asignado']} dejó de "
-                    "responder."
-                ):
+                    # el nodo sigue vivo, pero se revisa que el trabajo
+                    # no se haya pasado del plazo de su modelo
+                    plazo = PLAZOS_MODELO.get(trabajo["tipo_modelo"], 3600)
+
+                    hora = trabajo.get("hora_asignacion") or ahora
+
+                    if ahora - hora <= plazo:
+                        continue
+
+                    motivo = (
+                        f"Se paso del plazo de {int(plazo)} seg en el "
+                        f"nodo {trabajo['nodo_asignado']}."
+                    )
+
+                else:
+
+                    motivo = (
+                        f"El nodo {trabajo['nodo_asignado']} dejó de "
+                        "responder."
+                    )
+
+                if gestor.reasignar_trabajo(trabajo["job_id"], motivo):
 
                     logging.warning(
-                        "Trabajo %s reasignado: el nodo %s dejó de "
-                        "enviar heartbeat.",
+                        "Trabajo %s reasignado: %s",
                         trabajo["job_id"],
-                        trabajo["nodo_asignado"]
+                        motivo
                     )
 
         # -------------------------------------------------
@@ -685,7 +727,7 @@ def servir():
 
     try:
 
-        gestor = GestorTrabajos()
+        gestor = GestorTrabajos(ruta_estado=RUTA_ESTADO)
 
         servidor = grpc.server(
             futures.ThreadPoolExecutor(
