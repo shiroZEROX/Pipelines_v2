@@ -465,6 +465,11 @@ def crear_servicio(gestor):
 
             with self.lock_nodos:
 
+                if request.node_id not in self.nodos:
+                    gestor.registrar_evento(
+                        f"nodo conectado: {request.node_id}"
+                    )
+
                 self.nodos[request.node_id] = {
                     "preparado": request.preparado,
                     "ultimo_heartbeat": time.time(),
@@ -567,6 +572,105 @@ def crear_servicio(gestor):
                     else "Nodo no disponible."
                 )
             )
+
+        # -------------------------------------------------
+        # FOTO DEL SISTEMA PARA EL DASHBOARD
+        # -------------------------------------------------
+
+        def armar_foto(self):
+
+            ahora = time.time()
+            trabajos = gestor.listar_trabajos()
+
+            conteo = {
+                "PENDIENTE": 0,
+                "EJECUTANDO": 0,
+                "TERMINADO": 0,
+                "FALLIDO": 0,
+                "REASIGNADO": 0
+            }
+
+            lista = []
+
+            for t in trabajos:
+
+                conteo[t["estado"]] = conteo.get(t["estado"], 0) + 1
+
+                metricas = t["metricas"] or {}
+
+                if t["tipo_modelo"] == "CNN":
+                    metrica = metricas.get("validation_accuracy")
+                    nombre_metrica = "exactitud val"
+                else:
+                    metrica = metricas.get("validation_rmse")
+                    nombre_metrica = "rmse val"
+
+                lista.append({
+                    "job_id": t["job_id"][:12],
+                    "modelo": t["tipo_modelo"],
+                    "estado": t["estado"],
+                    "nodo": t["nodo_asignado"],
+                    "epoca": t["epoca_actual"],
+                    "total_epocas": t["total_epocas"],
+                    "perdida": metricas.get("perdida_actual"),
+                    # los modelos mandan el avance de 0 a 100
+                    "progreso": (
+                        1.0 if t["estado"] == "TERMINADO"
+                        else min(t["progreso"] / 100.0, 1.0)
+                    ),
+                    "metrica": metrica if t["estado"] == "TERMINADO" else None,
+                    "nombre_metrica": nombre_metrica,
+                    "reasignaciones": t.get("reasignaciones", 0)
+                })
+
+            # los trabajos que ya se reasignaron alguna vez
+            conteo["REASIGNADOS_TOTAL"] = sum(
+                1 for t in trabajos if t.get("reasignaciones", 0) > 0
+            )
+
+            nodos = []
+
+            with self.lock_nodos:
+                copia_nodos = dict(self.nodos)
+
+            for node_id, nodo in sorted(copia_nodos.items()):
+
+                silencio = ahora - nodo["ultimo_heartbeat"]
+
+                vivo = nodo["preparado"] and silencio <= TIMEOUT_NODO
+
+                nodos.append({
+                    "node_id": node_id,
+                    "vivo": vivo,
+                    "segundos_sin_heartbeat": round(silencio, 1),
+                    "trabajos": [
+                        t["job_id"][:12] for t in trabajos
+                        if t["estado"] == "EJECUTANDO"
+                        and t["nodo_asignado"] == node_id
+                    ]
+                })
+
+            return {
+                "hora": time.strftime("%H:%M:%S"),
+                "conteo": conteo,
+                "nodos": nodos,
+                "trabajos": lista,
+                "eventos": gestor.ultimos_eventos()
+            }
+
+        def ObservarSistema(self, request, context):
+
+            intervalo = max(request.intervalo_ms or 1000, 300) / 1000
+
+            # se manda una foto cada intervalo mientras el dashboard
+            # siga conectado
+            while context.is_active():
+
+                yield pb2.FotoSistema(
+                    foto_json=json.dumps(self.armar_foto())
+                )
+
+                time.sleep(intervalo)
 
     return ServicioCoordinador()
 

@@ -3,7 +3,9 @@ import json
 import queue
 import threading
 import uuid
+from collections import deque
 from copy import deepcopy
+from datetime import datetime
 
 from servidor_cliente.huella_datos import etiquetar_version
 
@@ -15,6 +17,24 @@ class GestorTrabajos:
         self.trabajos = {}
         self.lotes = {}
         self.lock = threading.RLock()
+
+        # ultimos eventos para el dashboard
+        self.eventos = deque(maxlen=40)
+
+    # -------------------------------------------------
+    # EVENTOS (para el dashboard)
+    # -------------------------------------------------
+
+    def registrar_evento(self, texto):
+
+        with self.lock:
+            hora = datetime.now().strftime("%H:%M:%S")
+            self.eventos.append(f"{hora}  {texto}")
+
+    def ultimos_eventos(self):
+
+        with self.lock:
+            return list(self.eventos)
 
     # -------------------------------------------------
     # CREAR UN TRABAJO
@@ -67,6 +87,7 @@ class GestorTrabajos:
                 "nodo_asignado": "",
                 "token_asignacion": "",
                 "version_asignacion": 0,
+                "reasignaciones": 0,
                 "metricas": {},
                 "ruta_modelo": "",
                 "mensaje_error": "",
@@ -175,6 +196,10 @@ class GestorTrabajos:
                 trabajo["version_asignacion"] += 1
                 trabajo["token_asignacion"] = str(uuid.uuid4())
 
+                self.registrar_evento(
+                    f"{trabajo['tipo_modelo']} {job_id[:8]} -> {node_id}"
+                )
+
                 return deepcopy(trabajo)
 
             return None
@@ -260,10 +285,14 @@ class GestorTrabajos:
                 trabajo["mensaje_error"] = ""
                 trabajo["progreso"] = 1.0
 
+                self.registrar_evento(f"terminado {job_id[:8]} en {node_id}")
+
                 return True, "Trabajo terminado correctamente."
 
             trabajo["estado"] = "FALLIDO"
             trabajo["mensaje_error"] = mensaje_error
+
+            self.registrar_evento(f"fallo {job_id[:8]} en {node_id}")
 
             return True, "El trabajo terminó con errores."
 
@@ -286,9 +315,12 @@ class GestorTrabajos:
             trabajo["estado"] = "REASIGNADO"
             trabajo["nodo_asignado"] = ""
             trabajo["token_asignacion"] = ""
+            trabajo["reasignaciones"] = trabajo.get("reasignaciones", 0) + 1
             trabajo["mensaje_error"] = motivo
 
             self.cola.put(job_id)
+
+            self.registrar_evento(f"reasignado {job_id[:8]}: {motivo}")
 
             return True
 

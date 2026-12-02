@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dashboard - Pipelines</title>
+<style>
+  :root {
+    --fondo: #f4f5f7;
+    --tarjeta: #ffffff;
+    --texto: #1f2933;
+    --suave: #6b7785;
+    --linea: #e1e4e8;
+    --verde: #1f9d55;
+    --rojo: #d64545;
+    --azul: #2f6fdf;
+    --naranja: #d9822b;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: var(--fondo);
+    color: var(--texto);
+    font-size: 14px;
+  }
+  header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 16px 24px;
+    background: var(--tarjeta);
+    border-bottom: 1px solid var(--linea);
+  }
+  header h1 { margin: 0; font-size: 18px; }
+  #conexion { font-size: 13px; color: var(--suave); }
+  #conexion .punto {
+    display: inline-block; width: 9px; height: 9px; border-radius: 50%;
+    margin-right: 6px; background: var(--rojo);
+  }
+  #conexion.ok .punto { background: var(--verde); }
+  main { padding: 20px 24px; max-width: 1200px; margin: 0 auto; }
+  h2 { font-size: 14px; text-transform: uppercase; letter-spacing: .04em;
+       color: var(--suave); margin: 24px 0 10px; }
+  .contadores { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; }
+  .contador {
+    background: var(--tarjeta); border: 1px solid var(--linea);
+    border-radius: 8px; padding: 14px 16px;
+  }
+  .contador .numero { font-size: 28px; font-weight: 600; }
+  .contador .nombre { color: var(--suave); font-size: 13px; }
+  .nodos { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
+  .nodo {
+    background: var(--tarjeta); border: 1px solid var(--linea);
+    border-left: 4px solid var(--verde); border-radius: 8px; padding: 12px 14px;
+  }
+  .nodo.caido { border-left-color: var(--rojo); background: #fdf3f3; }
+  .nodo .id { font-weight: 600; word-break: break-all; }
+  .nodo .detalle { color: var(--suave); font-size: 12px; margin-top: 4px; }
+  .columnas { display: grid; grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr); gap: 16px; }
+  table {
+    width: 100%; border-collapse: collapse; background: var(--tarjeta);
+    border: 1px solid var(--linea); border-radius: 8px; overflow: hidden;
+  }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--linea); font-size: 13px; white-space: nowrap; }
+  .tabla { overflow-x: auto; }
+  th { background: #fafbfc; color: var(--suave); font-weight: 600; }
+  .estado { font-weight: 600; font-size: 12px; }
+  .PENDIENTE { color: var(--suave); }
+  .EJECUTANDO { color: var(--azul); }
+  .TERMINADO { color: var(--verde); }
+  .FALLIDO { color: var(--rojo); }
+  .REASIGNADO { color: var(--naranja); }
+  .barra { width: 90px; height: 6px; background: var(--linea); border-radius: 3px; overflow: hidden; }
+  .barra div { height: 100%; background: var(--azul); }
+  .marca { color: var(--naranja); font-size: 12px; }
+  #eventos {
+    list-style: none; margin: 0; padding: 0; background: var(--tarjeta);
+    border: 1px solid var(--linea); border-radius: 8px; max-height: 520px; overflow-y: auto;
+  }
+  #eventos li { padding: 7px 10px; border-bottom: 1px solid var(--linea); font-size: 12px;
+                font-family: ui-monospace, Consolas, monospace; }
+  #eventos li.reasignado { color: var(--naranja); }
+  .vacio { color: var(--suave); padding: 10px; }
+  @media (max-width: 800px) {
+    .contadores { grid-template-columns: repeat(2, 1fr); }
+    .columnas { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Pipelines distribuidos</h1>
+  <div id="conexion"><span class="punto"></span><span id="textoConexion">conectando...</span></div>
+</header>
+<main>
+  <h2>Trabajos</h2>
+  <div class="contadores">
+    <div class="contador"><div class="numero" id="cPendientes">0</div><div class="nombre">Pendientes</div></div>
+    <div class="contador"><div class="numero" id="cCorriendo">0</div><div class="nombre">Corriendo</div></div>
+    <div class="contador"><div class="numero" id="cTerminados">0</div><div class="nombre">Terminados</div></div>
+    <div class="contador"><div class="numero" id="cFallidos">0</div><div class="nombre">Fallidos</div></div>
+    <div class="contador"><div class="numero" id="cReasignados">0</div><div class="nombre">Reasignados</div></div>
+  </div>
+
+  <h2>Nodos</h2>
+  <div class="nodos" id="nodos"><div class="vacio">Sin nodos todavia</div></div>
+
+  <div class="columnas">
+    <div>
+      <h2>Avance de cada trabajo</h2>
+      <div class="tabla"><table>
+        <thead>
+          <tr><th>job_id</th><th>Modelo</th><th>Estado</th><th>Nodo</th><th>Epoca</th><th>Avance</th><th>Perdida</th><th>Metrica</th></tr>
+        </thead>
+        <tbody id="trabajos"><tr><td colspan="8" class="vacio">Sin trabajos</td></tr></tbody>
+      </table></div>
+    </div>
+    <div>
+      <h2>Eventos</h2>
+      <ul id="eventos"><li class="vacio">Sin eventos</li></ul>
+    </div>
+  </div>
+</main>
+
+<script>
+  // el orden en que se muestran los trabajos
+  const ORDEN = { EJECUTANDO: 0, REASIGNADO: 1, PENDIENTE: 2, FALLIDO: 3, TERMINADO: 4 };
+
+  function limpiar(texto) {
+    return String(texto ?? "").replace(/[&<>"']/g, c => (
+      { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]
+    ));
+  }
+
+  function numero(valor, decimales) {
+    return (valor === null || valor === undefined) ? "-" : Number(valor).toFixed(decimales);
+  }
+
+  function pintar(datos) {
+    const conexion = document.getElementById("conexion");
+    const foto = datos.foto;
+
+    if (datos.conectado) {
+      conexion.className = "ok";
+      document.getElementById("textoConexion").textContent =
+        "conectado al coordinador, " + (foto ? foto.hora : "");
+    } else {
+      conexion.className = "";
+      document.getElementById("textoConexion").textContent = "sin conexion con el coordinador";
+    }
+
+    if (!foto) return;
+
+    const c = foto.conteo;
+    document.getElementById("cPendientes").textContent = c.PENDIENTE + c.REASIGNADO;
+    document.getElementById("cCorriendo").textContent = c.EJECUTANDO;
+    document.getElementById("cTerminados").textContent = c.TERMINADO;
+    document.getElementById("cFallidos").textContent = c.FALLIDO;
+    document.getElementById("cReasignados").textContent = c.REASIGNADOS_TOTAL;
+
+    // nodos vivos y caidos
+    const nodos = document.getElementById("nodos");
+    if (foto.nodos.length === 0) {
+      nodos.innerHTML = '<div class="vacio">Sin nodos todavia</div>';
+    } else {
+      nodos.innerHTML = foto.nodos.map(n => `
+        <div class="nodo ${n.vivo ? "" : "caido"}">
+          <div class="id">${limpiar(n.node_id)}</div>
+          <div class="detalle">${n.vivo ? "vivo" : "caido"} · ultimo heartbeat hace ${n.segundos_sin_heartbeat} s</div>
+          <div class="detalle">${n.trabajos.length ? "corriendo: " + n.trabajos.map(limpiar).join(", ") : "sin trabajo"}</div>
+        </div>`).join("");
+    }
+
+    // tabla de trabajos
+    const filas = [...foto.trabajos].sort((a, b) => ORDEN[a.estado] - ORDEN[b.estado]);
+    const cuerpo = document.getElementById("trabajos");
+    if (filas.length === 0) {
+      cuerpo.innerHTML = '<tr><td colspan="8" class="vacio">Sin trabajos</td></tr>';
+    } else {
+      cuerpo.innerHTML = filas.map(t => `
+        <tr>
+          <td>${limpiar(t.job_id)}${t.reasignaciones ? ' <span class="marca">reasignado x' + t.reasignaciones + '</span>' : ""}</td>
+          <td>${limpiar(t.modelo)}</td>
+          <td class="estado ${t.estado}">${t.estado}</td>
+          <td>${limpiar(t.nodo) || "-"}</td>
+          <td>${t.total_epocas ? t.epoca + "/" + t.total_epocas : "-"}</td>
+          <td><div class="barra"><div style="width:${Math.round((t.progreso || 0) * 100)}%"></div></div></td>
+          <td>${numero(t.perdida, 4)}</td>
+          <td>${t.metrica === null ? "-" : limpiar(t.nombre_metrica) + " " + numero(t.metrica, 4)}</td>
+        </tr>`).join("");
+    }
+
+    // eventos, el mas nuevo arriba
+    const eventos = document.getElementById("eventos");
+    const lista = [...foto.eventos].reverse();
+    eventos.innerHTML = lista.length
+      ? lista.map(e => `<li class="${e.includes("reasignado") ? "reasignado" : ""}">${limpiar(e)}</li>`).join("")
+      : '<li class="vacio">Sin eventos</li>';
+  }
+
+  async function actualizar() {
+    try {
+      const respuesta = await fetch("/api/estado", { cache: "no-store" });
+      pintar(await respuesta.json());
+    } catch (e) {
+      pintar({ conectado: false, foto: null });
+    }
+  }
+
+  actualizar();
+  setInterval(actualizar, 1000);
+</script>
+</body>
+</html>

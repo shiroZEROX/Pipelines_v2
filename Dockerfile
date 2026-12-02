@@ -35,6 +35,7 @@ COPY servidor_cliente/ ./servidor_cliente/
 COPY trabajadores/ ./trabajadores/
 COPY modelos/ ./modelos/
 COPY comunicacion/ ./comunicacion/
+COPY dashboard/ ./dashboard/
 COPY resultados/ver_resultados.py ./resultados/
 
 # Se crean las carpetas para datos y resultados
