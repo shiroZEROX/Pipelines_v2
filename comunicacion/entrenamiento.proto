@@ -30,6 +30,11 @@ service ServicioEntrenamiento {
 
     rpc ComprobarSalud(SolicitudSalud)
         returns (EstadoSalud);
+
+    // Operacion del dashboard: el coordinador le manda una foto del
+    // sistema cada cierto tiempo mientras este conectado (streaming)
+    rpc ObservarSistema(SolicitudObservar)
+        returns (stream FotoSistema);
 }
 
 enum TipoModelo {
@@ -161,4 +166,13 @@ message SolicitudSalud {
 message EstadoSalud {
     bool saludable = 1;
     string mensaje = 2;
+}
+
+message SolicitudObservar {
+    int32 intervalo_ms = 1;
+}
+
+// La foto va como JSON para no hacer un mensaje por cada cosa
+message FotoSistema {
+    string foto_json = 1;
 }

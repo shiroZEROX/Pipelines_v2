@@ -41,6 +41,25 @@ services:
     networks:
       - grpc-net
 
+  dashboard:
+    build: .
+    image: proyecto_pipelines_img
+    container_name: dashboard
+    command: ["python3", "dashboard/dashboard.py"]
+    environment:
+      - SERVIDOR_COORDINADOR=servidor:50051
+    ports:
+      - "8081:8080"
+    restart: unless-stopped
+    # va aparte y con poquitos recursos, si se cae el sistema sigue igual
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+    networks:
+      - grpc-net
+
 networks:
   grpc-net:
     name: grpc-net
