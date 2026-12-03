@@ -1,0 +1,13 @@
+{
+  "job_id": "9fbaaa5f91d1891ca0660453d77e75a033a5ce44c20ad943e242a32c4b36f374",
+  "modelo": "REGRESION_LINEAL",
+  "configuracion_json": "{}",
+  "version_datos": "3@bae2fdd19523",
+  "semilla": 3,
+  "worker_id": "Alan",
+  "inicio": "2026-12-02T21:17:40.840950+00:00",
+  "fin": "2026-12-02T21:17:40.858934+00:00",
+  "tiempo_total_s": 0.020053863525390625,
+  "estado": "FALLIDO",
+  "mensaje_error": "Los datos locales (None) no coinciden con los del trabajo (bae2fdd19523). Regenera o monta los mismos datos."
+}
