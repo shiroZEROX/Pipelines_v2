@@ -1,0 +1,13 @@
+{
+  "job_id": "871d386d957356f33cc72d01e5988ccbe644f8b6c4389f7d61055a60cc87e173",
+  "modelo": "REGRESION_LINEAL",
+  "configuracion_json": "{\"caracteristicas\": \"geometricas\", \"algoritmo\": \"lasso\", \"alpha\": 10.0}",
+  "version_datos": "5@bae2fdd19523",
+  "semilla": 4,
+  "worker_id": "Worker-Alan",
+  "inicio": "2026-12-02T21:52:43.403290+00:00",
+  "fin": "2026-12-02T21:52:43.421134+00:00",
+  "tiempo_total_s": 0.01706385612487793,
+  "estado": "FALLIDO",
+  "mensaje_error": "Los datos locales (8676d6469b5e) no coinciden con los del trabajo (bae2fdd19523). Regenera o monta los mismos datos."
+}

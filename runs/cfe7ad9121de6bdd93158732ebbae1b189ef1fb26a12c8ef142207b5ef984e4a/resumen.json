@@ -1,0 +1,95 @@
+{
+  "job_id": "cfe7ad9121de6bdd93158732ebbae1b189ef1fb26a12c8ef142207b5ef984e4a",
+  "modelo": "CNN",
+  "configuracion_json": "{\"filtros\": 32, \"tasa_aprendizaje\": 0.001, \"tamano_imagen\": 64}",
+  "version_datos": "2@bae2fdd19523",
+  "semilla": 3,
+  "worker_id": "Worker-Alan",
+  "inicio": "2026-12-02T22:56:54.564264+00:00",
+  "hiperparametros": {
+    "backbone": "simple",
+    "preentrenado": false,
+    "filtros": 32,
+    "tasa_aprendizaje": 0.001,
+    "tamano_imagen": 64,
+    "epocas": 50,
+    "batch_size": 32,
+    "normalizar_imagenes": false,
+    "aumento": false,
+    "paciencia": 0
+  },
+  "fin": "2026-12-02T23:16:50.525136+00:00",
+  "tiempo_total_s": 1195.959549188614,
+  "estado": "TERMINADO",
+  "reanudado_desde_epoca": 0,
+  "epocas_registradas": 50,
+  "historial_completo": true,
+  "metricas_finales": {
+    "modelo": "CNN",
+    "backbone": "simple",
+    "preentrenado": false,
+    "filtros": 32,
+    "tasa_aprendizaje": 0.001,
+    "tamano_imagen": 64,
+    "epocas": 50,
+    "batch_size": 32,
+    "normalizar_imagenes": false,
+    "aumento": false,
+    "paciencia": 0,
+    "epocas_ejecutadas": 50,
+    "validation_loss": 0.4798800421924126,
+    "validation_accuracy": 0.8080593849416755,
+    "validation_matriz_confusion": [
+      [
+        9,
+        12,
+        24
+      ],
+      [
+        0,
+        95,
+        27
+      ],
+      [
+        24,
+        94,
+        658
+      ]
+    ],
+    "test_loss": 0.8342877666345624,
+    "test_accuracy": 0.6794258373205742,
+    "test_matriz_confusion": [
+      [
+        0,
+        0,
+        0
+      ],
+      [
+        7,
+        101,
+        128
+      ],
+      [
+        19,
+        47,
+        325
+      ]
+    ],
+    "categorias": [
+      "otros",
+      "peaton",
+      "vehiculo"
+    ],
+    "registros_entrenamiento": 3814,
+    "registros_validacion": 943,
+    "registros_prueba": 627,
+    "semilla": 3,
+    "version_datos": "2@bae2fdd19523",
+    "ruta_resultados": "runs/cfe7ad9121de6bdd93158732ebbae1b189ef1fb26a12c8ef142207b5ef984e4a"
+  },
+  "archivos": {
+    "historial": "historial.csv",
+    "curvas": "curvas.png",
+    "modelo": "modelo.pt"
+  }
+}
